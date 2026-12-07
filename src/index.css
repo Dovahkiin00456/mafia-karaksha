@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Amiri', serif;
+    --font-sans: 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: #08080b;
+    color: #f1ede4;
+  }
+
+  h1, h2, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes smokeDriftA {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.22;
+  }
+  50% {
+    transform: translate3d(-4%, -3%, 0) scale(1.06);
+    opacity: 0.34;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.22;
+  }
+}
+
+@keyframes smokeDriftB {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1.04);
+    opacity: 0.16;
+  }
+  50% {
+    transform: translate3d(4%, 2%, 0) scale(1);
+    opacity: 0.28;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1.04);
+    opacity: 0.16;
+  }
+}
+
+.animate-smoke-a {
+  animation: smokeDriftA 18s ease-in-out infinite;
+}
+
+.animate-smoke-b {
+  animation: smokeDriftB 24s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-smoke-a,
+  .animate-smoke-b {
+    animation: none;
+  }
+}
+
+/* Custom subtle noir scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b0b10;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(201, 168, 106, 0.22);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(201, 168, 106, 0.4);
+}

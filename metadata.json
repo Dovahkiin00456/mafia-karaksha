@@ -1,0 +1,6 @@
+{
+  "name": "مافيا الكراكشة",
+  "description": "لعبة مافيا جماعية أونلاين باللهجة العراقية بأجواء نوار سينمائية",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
