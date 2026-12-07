@@ -14,6 +14,7 @@ export type GamePhase =
   | 'night'
   | 'morning'
   | 'day_discussion'
+  | 'day_defense'
   | 'day_voting'
   | 'vote_result'
   | 'game_over';
@@ -47,7 +48,8 @@ export interface RoleConfig {
 export interface RoomTimers {
   nightActionTime: number; // seconds per night role turn
   discussionTime: number;  // seconds for day discussion
-  votingTime: number;      // seconds for day voting
+  votingTime: number;
+  defenseTime: number; // seconds of justification for each accused player      // seconds for day voting
 }
 
 export interface RoomSettings {
@@ -164,6 +166,8 @@ export interface Room {
   players: Player[];
   silencedPlayerId: string | null;
   readyToVoteIds: string[];
+  speech: { kind: 'discussion' | 'defense'; queue: string[]; index: number } | null;
+  finalCandidateIds: string[] | null; // set after first vote: accused players who defend, then final vote
   dayVotes: Record<string, string>; // voterId -> targetId | 'skip'
   chatMessages: ChatMessage[];
   nightState: NightState | null;
@@ -171,6 +175,22 @@ export interface Room {
   lastVoteResult: VoteResultSummary | null;
   gameOver: GameOverSummary | null;
   timerHandle: ReturnType<typeof setTimeout> | null;
+}
+
+export interface SpeakerView {
+  id: string;
+  name: string;
+  avatarId: number;
+  kind: 'discussion' | 'defense';
+  position: number;
+  total: number;
+}
+
+export interface SpeechQueueItem {
+  id: string;
+  name: string;
+  done: boolean;
+  current: boolean;
 }
 
 export interface PublicPlayerView {
@@ -241,6 +261,9 @@ export interface ClientRoomState {
   nightPrompt: NightPromptView | null;
   votedCount: number;
   livingCount: number;
+  speaker: SpeakerView | null;
+  speechQueue: SpeechQueueItem[];
+  finalCandidateIds: string[] | null;
 }
 
 export interface PublicRoomListing {

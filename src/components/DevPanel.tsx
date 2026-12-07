@@ -343,7 +343,7 @@ export const DevPanel: React.FC<DevPanelProps> = ({ open, onClose }) => {
                     </div>
 
                     {/* Live Timers & Reveal Editor */}
-                    <div className="pt-3 border-t border-white/10 grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end text-xs">
+                    <div className="pt-3 border-t border-white/10 grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end text-xs">
                       <label className="space-y-1">
                         <span className="text-[#9E978D] block">مؤقت الليل (ث)</span>
                         <input
@@ -368,11 +368,11 @@ export const DevPanel: React.FC<DevPanelProps> = ({ open, onClose }) => {
                       </label>
 
                       <label className="space-y-1">
-                        <span className="text-[#9E978D] block">مؤقت النقاش (ث)</span>
+                        <span className="text-[#9E978D] block">وقت كل شخص بالنقاش (ث)</span>
                         <input
                           type="number"
-                          min={15}
-                          max={300}
+                          min={10}
+                          max={180}
                           value={draft.timers.discussionTime}
                           onChange={(e) =>
                             setDraftSettings((prev) => ({
@@ -382,6 +382,29 @@ export const DevPanel: React.FC<DevPanelProps> = ({ open, onClose }) => {
                                 timers: {
                                   ...draft.timers,
                                   discussionTime: Number(e.target.value),
+                                },
+                              },
+                            }))
+                          }
+                          className="w-full min-h-[38px] px-2.5 rounded-lg bg-[#141318] border border-white/15 font-mono-num"
+                        />
+                      </label>
+
+                      <label className="space-y-1">
+                        <span className="text-[#9E978D] block">وقت التبرير (ث)</span>
+                        <input
+                          type="number"
+                          min={10}
+                          max={120}
+                          value={draft.timers.defenseTime}
+                          onChange={(e) =>
+                            setDraftSettings((prev) => ({
+                              ...prev,
+                              [room.id]: {
+                                ...draft,
+                                timers: {
+                                  ...draft.timers,
+                                  defenseTime: Number(e.target.value),
                                 },
                               },
                             }))

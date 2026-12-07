@@ -35,7 +35,7 @@ interface GameViewProps {
     silenceTargetId?: string | null;
   }) => Promise<string | null>;
   onSendChat: (text: string) => Promise<string | null>;
-  onToggleReadyVote: () => Promise<string | null>;
+  onFinishTurn: () => Promise<string | null>;
   onRevealMayor: () => Promise<string | null>;
   onSubmitVote: (targetId: string) => Promise<string | null>;
   onRestartLobby: () => Promise<string | null>;
@@ -72,6 +72,8 @@ function phaseTitle(phase: ClientRoomState['phase'], round: number): string {
       return `صباح اليوم ${round}`;
     case 'day_discussion':
       return `نقاش النهار ${round}`;
+    case 'day_defense':
+      return `وقت التبرير ${round}`;
     case 'day_voting':
       return `التصويت السري ${round}`;
     case 'vote_result':
@@ -87,7 +89,7 @@ export const GameView: React.FC<GameViewProps> = ({
   room,
   onNightAction,
   onSendChat,
-  onToggleReadyVote,
+  onFinishTurn,
   onRevealMayor,
   onSubmitVote,
   onRestartLobby,
@@ -133,6 +135,13 @@ export const GameView: React.FC<GameViewProps> = ({
     }
   }, [room.phase, room.round]);
 
+  // Reset my selection when the final vote starts after the defense turns
+  const isFinalVote = room.phase === 'day_voting' && room.finalCandidateIds !== null;
+  useEffect(() => {
+    setSelectedVoteId(null);
+    setMySubmittedVote(null);
+  }, [isFinalVote]);
+
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [room.chatMessages.length]);
@@ -156,6 +165,63 @@ export const GameView: React.FC<GameViewProps> = ({
       setActionError(null);
       setChatInput('');
     }
+  };
+
+
+  const renderSpeechPanel = () => {
+    if (!room.speaker) return null;
+    const isMyTurn = room.speaker.id === room.me.id;
+    const isDefense = room.speaker.kind === 'defense';
+    return (
+      <div className="rounded-xl border border-[#C9A86A]/40 bg-[#17130E] p-4 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <NoirAvatar avatarId={room.speaker.avatarId} name={room.speaker.name} size="sm" />
+            <div className="min-w-0">
+              <p className="text-[11px] text-[#9E978D]">
+                {isDefense ? 'وقت التبرير' : 'الدور على'} ({room.speaker.position}/{room.speaker.total})
+              </p>
+              <p className="font-bold text-[#FAF5EC] truncate">
+                {isMyTurn ? 'أنت!' : room.speaker.name}
+              </p>
+            </div>
+          </div>
+          <div className="px-3 py-1.5 rounded-xl bg-[#0A090D] border border-[#C9A86A]/40 font-mono-num text-lg font-bold text-[#C9A86A]">
+            {phaseSeconds}ث
+          </div>
+        </div>
+
+        {(isMyTurn || room.me.isHost) && (
+          <button
+            type="button"
+            onClick={async () => {
+              const err = await onFinishTurn();
+              if (err) setActionError(err);
+            }}
+            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#8B1E2B] hover:bg-[#A32434] text-white font-bold text-sm transition-colors"
+          >
+            {isMyTurn ? 'خلصت' : `تخطي دور ${room.speaker.name} (المضيف)`}
+          </button>
+        )}
+
+        <div className="flex flex-wrap gap-1.5">
+          {room.speechQueue.map((q) => (
+            <span
+              key={q.id}
+              className={`px-2.5 py-1 rounded-full text-[11px] border ${
+                q.current
+                  ? 'bg-[#C9A86A] text-[#0B0A0D] border-[#C9A86A] font-bold'
+                  : q.done
+                  ? 'border-white/10 text-[#6E685F] line-through'
+                  : 'border-white/15 text-[#CFC8BC]'
+              }`}
+            >
+              {q.name}
+            </span>
+          ))}
+        </div>
+      </div>
+    );
   };
 
   const handleVoteConfirm = async (targetId: string) => {
@@ -649,26 +715,10 @@ export const GameView: React.FC<GameViewProps> = ({
                     </button>
                   )}
 
-                  {room.me.alive && (
-                    <button
-                      type="button"
-                      onClick={onToggleReadyVote}
-                      className={`min-h-[44px] px-4 py-2 rounded-xl border text-xs font-semibold transition-colors ${
-                        room.players.find((p) => p.id === room.me.id)?.isReadyToVote
-                          ? 'bg-[#8B1E2B] border-[#B83242] text-white'
-                          : 'bg-[#0A090D] border-white/15 text-[#DED7CA] hover:border-[#C9A86A]'
-                      }`}
-                    >
-                      جاهز للتصويت (
-                      <span className="font-mono-num">
-                        {room.players.filter((p) => p.alive && p.isReadyToVote).length}/
-                        {livingPlayers.length}
-                      </span>
-                      )
-                    </button>
-                  )}
                 </div>
               </div>
+
+              {renderSpeechPanel()}
 
               {room.me.isSilenced && room.me.alive && (
                 <div className="p-3.5 rounded-xl bg-[#261115] border border-[#8B1E2B]/60 text-sm text-[#F4C2C7] flex items-center gap-2.5">
@@ -728,6 +778,45 @@ export const GameView: React.FC<GameViewProps> = ({
             </div>
           )}
 
+          {/* DAY DEFENSE */}
+          {room.phase === 'day_defense' && (
+            <div className="rounded-2xl border border-[#8B1E2B]/50 bg-[#121116]/95 p-4 sm:p-6 space-y-4">
+              <div>
+                <h2 className="font-display text-2xl font-bold text-[#FAF5EC]">
+                  وقت التبرير
+                </h2>
+                <p className="text-xs text-[#9E978D]">
+                  كل واحد انصوّت عليه ياخذ دوره يدافع عن نفسه، وبعدها التصويت النهائي.
+                </p>
+              </div>
+              {renderSpeechPanel()}
+              {room.finalCandidateIds && (
+                <div className="flex flex-wrap gap-2 text-xs text-[#E57380]">
+                  {room.players
+                    .filter((p) => room.finalCandidateIds?.includes(p.id))
+                    .map((p) => (
+                      <span key={p.id} className="px-2.5 py-1 rounded-full border border-[#8B1E2B]/60 bg-[#261115]">
+                        {p.name}
+                      </span>
+                    ))}
+                </div>
+              )}
+              {room.me.alive && room.me.role === 'mayor' && !room.me.mayorRevealed && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const err = await onRevealMayor();
+                    if (err) setActionError(err);
+                  }}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#C9A86A] text-[#0B0A0D] text-xs font-bold flex items-center gap-2 hover:bg-[#D8B97E] transition-colors"
+                >
+                  <Megaphone className="w-4 h-4" />
+                  <span>اكشف نفسي كعمدة (×3 أصوات)</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* DAY VOTING */}
           {room.phase === 'day_voting' && (
             <div className="rounded-2xl border border-[#C9A86A]/35 bg-[#121116]/95 p-5 sm:p-6 space-y-5">
@@ -735,7 +824,7 @@ export const GameView: React.FC<GameViewProps> = ({
                 <div>
                   <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#FAF5EC] flex items-center gap-2">
                     <Vote className="w-6 h-6 text-[#C9A86A]" />
-                    <span>التصويت السري</span>
+                    <span>{isFinalVote ? 'التصويت النهائي' : 'التصويت السري'}</span>
                   </h2>
                   <p className="text-xs text-[#B7B0A4] mt-1">
                     اختار الشخص اللي تشك بيه. التعادل يعني محد يطلع.
@@ -769,6 +858,7 @@ export const GameView: React.FC<GameViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {livingPlayers
                       .filter((p) => p.id !== room.me.id)
+                      .filter((p) => !room.finalCandidateIds || room.finalCandidateIds.includes(p.id))
                       .map((p) => {
                         const selected = selectedVoteId === p.id;
                         const confirmed = mySubmittedVote === p.id;

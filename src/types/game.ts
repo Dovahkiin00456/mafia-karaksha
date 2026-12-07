@@ -14,6 +14,7 @@ export type GamePhase =
   | 'night'
   | 'morning'
   | 'day_discussion'
+  | 'day_defense'
   | 'day_voting'
   | 'vote_result'
   | 'game_over';
@@ -48,12 +49,29 @@ export interface RoomTimers {
   nightActionTime: number;
   discussionTime: number;
   votingTime: number;
+  defenseTime: number; // seconds of justification for each accused player
 }
 
 export interface RoomSettings {
   roles: RoleConfig;
   timers: RoomTimers;
   revealRoleOnDeath: boolean;
+}
+
+export interface SpeakerView {
+  id: string;
+  name: string;
+  avatarId: number;
+  kind: 'discussion' | 'defense';
+  position: number;
+  total: number;
+}
+
+export interface SpeechQueueItem {
+  id: string;
+  name: string;
+  done: boolean;
+  current: boolean;
 }
 
 export interface PublicPlayerView {
@@ -183,6 +201,9 @@ export interface ClientRoomState {
   nightPrompt: NightPromptView | null;
   votedCount: number;
   livingCount: number;
+  speaker: SpeakerView | null;
+  speechQueue: SpeechQueueItem[];
+  finalCandidateIds: string[] | null;
 }
 
 export interface PublicRoomListing {

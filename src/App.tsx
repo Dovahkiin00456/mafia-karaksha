@@ -285,9 +285,9 @@ export default function App() {
               const res = await emitAck<{ ok: boolean; error?: string }>('day:chat', text);
               return res.ok ? null : res.error || 'تعذر إرسال الرسالة.';
             }}
-            onToggleReadyVote={async () => {
-              const res = await emitAck<{ ok: boolean; error?: string }>('day:readyVote');
-              return res.ok ? null : res.error || 'تعذر تحديث الجاهزية.';
+            onFinishTurn={async () => {
+              const res = await emitAck<{ ok: boolean; error?: string }>('day:finishTurn');
+              return res.ok ? null : res.error || 'تعذر إنهاء الدور.';
             }}
             onRevealMayor={async () => {
               const res = await emitAck<{ ok: boolean; error?: string }>(

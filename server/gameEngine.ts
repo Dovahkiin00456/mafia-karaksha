@@ -13,6 +13,8 @@ import type {
   RoleId,
   Room,
   RoomSettings,
+  SpeakerView,
+  SpeechQueueItem,
 } from './types.js';
 import { recordCompletedMatch } from './db.js';
 
@@ -32,8 +34,9 @@ const DEFAULT_SETTINGS: RoomSettings = {
   },
   timers: {
     nightActionTime: 25,
-    discussionTime: 90,
+    discussionTime: 45,
     votingTime: 45,
+    defenseTime: 30,
   },
   revealRoleOnDeath: true,
 };
@@ -210,8 +213,7 @@ export class GameManager {
         mayorRevealed: p.mayorRevealed,
         isSilenced: room.silencedPlayerId === p.id,
         hasVoted: room.phase === 'day_voting' ? Boolean(room.dayVotes[p.id]) : false,
-        isReadyToVote:
-          room.phase === 'day_discussion' ? room.readyToVoteIds.includes(p.id) : false,
+        isReadyToVote: false,
       };
     });
 
@@ -232,6 +234,29 @@ export class GameManager {
       room.phase === 'day_voting'
         ? room.players.filter((p) => p.alive && Boolean(room.dayVotes[p.id])).length
         : 0;
+
+    const sp = room.speech;
+    let speaker: SpeakerView | null = null;
+    let speechQueue: SpeechQueueItem[] = [];
+    if (sp) {
+      speechQueue = sp.queue.map((id, i) => ({
+        id,
+        name: room.players.find((p) => p.id === id)?.name || '؟',
+        done: i < sp.index,
+        current: i === sp.index,
+      }));
+      const cur = room.players.find((p) => p.id === sp.queue[sp.index]);
+      if (cur) {
+        speaker = {
+          id: cur.id,
+          name: cur.name,
+          avatarId: cur.avatarId,
+          kind: sp.kind,
+          position: sp.index + 1,
+          total: sp.queue.length,
+        };
+      }
+    }
 
     return {
       roomId: room.id,
@@ -264,6 +289,9 @@ export class GameManager {
       nightPrompt,
       votedCount,
       livingCount,
+      speaker,
+      speechQueue,
+      finalCandidateIds: room.finalCandidateIds,
     };
   }
 
@@ -478,6 +506,8 @@ export class GameManager {
       players: [hostPlayer],
       silencedPlayerId: null,
       readyToVoteIds: [],
+      speech: null,
+      finalCandidateIds: null,
       dayVotes: {},
       chatMessages: [],
       nightState: null,
@@ -699,9 +729,15 @@ export class GameManager {
         ),
         discussionTime: clamp(
           newSettings.timers.discussionTime,
-          15,
-          300,
+          10,
+          180,
           room.settings.timers.discussionTime
+        ),
+        defenseTime: clamp(
+          newSettings.timers.defenseTime,
+          10,
+          120,
+          room.settings.timers.defenseTime
         ),
         votingTime: clamp(
           newSettings.timers.votingTime,
@@ -786,6 +822,8 @@ export class GameManager {
     room.round = 0;
     room.silencedPlayerId = null;
     room.readyToVoteIds = [];
+    room.speech = null;
+    room.finalCandidateIds = null;
     room.dayVotes = {};
     room.lastMorning = null;
     room.lastVoteResult = null;
@@ -822,6 +860,8 @@ export class GameManager {
     room.phaseEndsAt = null;
     room.silencedPlayerId = null;
     room.readyToVoteIds = [];
+    room.speech = null;
+    room.finalCandidateIds = null;
     room.dayVotes = {};
     room.nightState = null;
     room.lastMorning = null;
@@ -847,6 +887,8 @@ export class GameManager {
     room.phase = 'night';
     room.silencedPlayerId = null;
     room.readyToVoteIds = [];
+    room.speech = null;
+    room.finalCandidateIds = null;
     room.dayVotes = {};
     room.lastVoteResult = null;
 
@@ -1279,14 +1321,89 @@ export class GameManager {
     this.clearRoomTimer(room);
     room.phase = 'day_discussion';
     room.readyToVoteIds = [];
-    const durationMs = room.settings.timers.discussionTime * 1000;
-    room.phaseEndsAt = Date.now() + durationMs;
+    room.finalCandidateIds = null;
 
-    room.timerHandle = setTimeout(() => {
+    // Everyone alive speaks in turn (silenced player skips their turn)
+    const queue = room.players
+      .filter((p) => p.alive && room.silencedPlayerId !== p.id)
+      .map((p) => p.id);
+
+    if (queue.length === 0) {
       this.startDayVoting(room);
+      return;
+    }
+    this.startSpeech(room, 'discussion', queue);
+  }
+
+  private startSpeech(room: Room, kind: 'discussion' | 'defense', queue: string[]): void {
+    this.clearRoomTimer(room);
+    room.speech = { kind, queue, index: 0 };
+    this.beginCurrentSpeaker(room);
+  }
+
+  private beginCurrentSpeaker(room: Room): void {
+    this.clearRoomTimer(room);
+    const sp = room.speech;
+    if (!sp) return;
+
+    // Skip players who are no longer alive
+    while (sp.index < sp.queue.length) {
+      const p = room.players.find((x) => x.id === sp.queue[sp.index]);
+      if (p && p.alive) break;
+      sp.index += 1;
+    }
+    if (sp.index >= sp.queue.length) {
+      this.finishSpeech(room);
+      return;
+    }
+
+    const seconds =
+      sp.kind === 'discussion'
+        ? room.settings.timers.discussionTime
+        : room.settings.timers.defenseTime;
+    const durationMs = seconds * 1000;
+    room.phaseEndsAt = Date.now() + durationMs;
+    const speakerId = sp.queue[sp.index];
+    room.timerHandle = setTimeout(() => {
+      this.advanceSpeaker(room, speakerId);
     }, durationMs);
 
     this.broadcastRoomState(room);
+  }
+
+  private advanceSpeaker(room: Room, expectedSpeakerId: string): void {
+    const sp = room.speech;
+    if (!sp) return;
+    if (sp.queue[sp.index] !== expectedSpeakerId) return;
+    sp.index += 1;
+    this.beginCurrentSpeaker(room);
+  }
+
+  private finishSpeech(room: Room): void {
+    const kind = room.speech?.kind;
+    room.speech = null;
+    if (kind === 'defense') {
+      this.startFinalVoting(room);
+    } else {
+      this.startDayVoting(room);
+    }
+  }
+
+  // Speaker (or host) presses "done" to end the current turn early
+  public finishTurn(socket: Socket): { ok: true } | { ok: false; error: string } {
+    const ctx = this.getSocketContext(socket);
+    if (!ctx) return { ok: false, error: 'أنت مو داخل غرفة.' };
+    const { room, player } = ctx;
+    const sp = room.speech;
+    if (!sp || (room.phase !== 'day_discussion' && room.phase !== 'day_defense')) {
+      return { ok: false, error: 'مافي دور حالياً.' };
+    }
+    const currentId = sp.queue[sp.index];
+    if (player.id !== currentId && !player.isHost) {
+      return { ok: false, error: 'هذا مو دورك.' };
+    }
+    this.advanceSpeaker(room, currentId);
+    return { ok: true };
   }
 
   public sendDayChat(
@@ -1334,8 +1451,8 @@ export class GameManager {
     if (!ctx) return { ok: false, error: 'أنت مو داخل غرفة.' };
     const { room, player } = ctx;
 
-    if (room.phase !== 'day_discussion' || !player.alive) {
-      return { ok: false, error: 'ما تكدر تسوي هذا الإجراء هسة.' };
+    if (room.phase !== 'day_discussion' || !player.alive || room.speech) {
+      return { ok: false, error: 'النقاش صار بالدور، اضغط خلصت لما تخلص كلامك.' };
     }
 
     if (room.readyToVoteIds.includes(player.id)) {
@@ -1358,7 +1475,7 @@ export class GameManager {
     if (!ctx) return { ok: false, error: 'أنت مو داخل غرفة.' };
     const { room, player } = ctx;
 
-    if (room.phase !== 'day_discussion' && room.phase !== 'day_voting') {
+    if (room.phase !== 'day_discussion' && room.phase !== 'day_defense' && room.phase !== 'day_voting') {
       return { ok: false, error: 'العمدة يكشف نفسه بالنهار فقط.' };
     }
     if (!player.alive || player.role !== 'mayor') {
@@ -1380,6 +1497,8 @@ export class GameManager {
   private startDayVoting(room: Room): void {
     this.clearRoomTimer(room);
     room.phase = 'day_voting';
+    room.speech = null;
+    room.finalCandidateIds = null;
     room.dayVotes = {};
     const durationMs = room.settings.timers.votingTime * 1000;
     room.phaseEndsAt = Date.now() + durationMs;
@@ -1416,6 +1535,9 @@ export class GameManager {
       if (target.id === player.id) {
         return { ok: false, error: 'ما تكدر تصوّت على نفسك.' };
       }
+      if (room.finalCandidateIds && !room.finalCandidateIds.includes(target.id)) {
+        return { ok: false, error: 'بالتصويت النهائي تختار بس من المتهمين.' };
+      }
     }
 
     room.dayVotes[player.id] = targetId;
@@ -1429,8 +1551,58 @@ export class GameManager {
     return { ok: true };
   }
 
+  private startDefense(room: Room, accusedIds: string[]): void {
+    this.clearRoomTimer(room);
+    room.phase = 'day_defense';
+    room.finalCandidateIds = accusedIds;
+    const names = accusedIds
+      .map((id) => room.players.find((p) => p.id === id)?.name)
+      .filter(Boolean)
+      .join('، ');
+    this.pushSystemMessage(
+      room,
+      `انتهى التصويت الأول! كل واحد انصوّت عليه ياخذ وقت تبرير: ${names}.`
+    );
+    this.startSpeech(room, 'defense', accusedIds);
+  }
+
+  private startFinalVoting(room: Room): void {
+    this.clearRoomTimer(room);
+    room.phase = 'day_voting';
+    room.speech = null;
+    room.dayVotes = {};
+    const durationMs = room.settings.timers.votingTime * 1000;
+    room.phaseEndsAt = Date.now() + durationMs;
+
+    this.pushSystemMessage(room, 'انتهت التبريرات! هسة التصويت النهائي.');
+
+    room.timerHandle = setTimeout(() => {
+      this.resolveDayVoting(room);
+    }, durationMs);
+
+    this.broadcastRoomState(room);
+  }
+
   private resolveDayVoting(room: Room): void {
     this.clearRoomTimer(room);
+
+    // First vote: accused players (anyone who got at least one vote) get a defense turn
+    if (room.finalCandidateIds === null) {
+      const accused: string[] = [];
+      for (const voter of room.players) {
+        if (!voter.alive) continue;
+        const choice = room.dayVotes[voter.id];
+        if (!choice || choice === 'skip') continue;
+        const t = room.players.find((p) => p.id === choice && p.alive);
+        if (t && !accused.includes(t.id)) accused.push(t.id);
+      }
+      if (accused.length > 0) {
+        this.startDefense(room, accused);
+        return;
+      }
+    }
+
+    room.finalCandidateIds = null;
     const counts: Record<string, number> = {};
     let skipVotes = 0;
 
@@ -1711,6 +1883,13 @@ export class GameManager {
         const hasActor = curStep && room.players.some((p) => this.isActorForStep(room, p, curStep));
         if (!hasActor) {
           this.advanceNightStep(room);
+          return { ok: true };
+        }
+      } else if (room.speech) {
+        const curId = room.speech.queue[room.speech.index];
+        const cur = room.players.find((p) => p.id === curId);
+        if (!cur || !cur.alive) {
+          this.beginCurrentSpeaker(room);
           return { ok: true };
         }
       } else if (room.phase === 'day_voting') {

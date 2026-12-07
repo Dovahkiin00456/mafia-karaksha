@@ -344,7 +344,7 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
               المؤقتات وقوانين الكشف
             </h3>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {(
                 [
                   {
@@ -356,10 +356,17 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
                   },
                   {
                     key: 'discussionTime' as const,
-                    label: 'وقت النقاش',
-                    step: 15,
-                    min: 15,
-                    max: 300,
+                    label: 'وقت كل شخص بالنقاش',
+                    step: 5,
+                    min: 10,
+                    max: 180,
+                  },
+                  {
+                    key: 'defenseTime' as const,
+                    label: 'وقت التبرير (لكل متهم)',
+                    step: 5,
+                    min: 10,
+                    max: 120,
                   },
                   {
                     key: 'votingTime' as const,

@@ -216,6 +216,11 @@ async function startServer() {
       if (typeof cb === 'function') cb(res);
     });
 
+    socket.on('day:finishTurn', (cb) => {
+      const res = gameManager.finishTurn(socket);
+      if (typeof cb === 'function') cb(res);
+    });
+
     socket.on('day:revealMayor', (cb) => {
       const res = gameManager.revealMayor(socket);
       if (typeof cb === 'function') cb(res);

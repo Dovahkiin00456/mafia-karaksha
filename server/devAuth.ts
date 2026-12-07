@@ -64,10 +64,6 @@ export function verifyDevPin(
     };
   }
 
-  if (!process.env.DEV_PANEL_PIN?.trim()) {
-    return { ok: false, error: 'لوحة المطوّر مقفلة.' };
-  }
-
   const cleanPin = typeof submittedPin === 'string' ? submittedPin.trim() : '';
   const candidateDigest = crypto.scryptSync(cleanPin, SALT, 32);
   const expectedDigest = getExpectedDigest();
