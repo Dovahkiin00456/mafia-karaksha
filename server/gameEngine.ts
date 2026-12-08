@@ -15,6 +15,7 @@ import type {
   RoomSettings,
   SpeakerView,
   SpeechQueueItem,
+  VoteResultSummary,
 } from './types.js';
 import { recordCompletedMatch } from './db.js';
 
@@ -39,7 +40,15 @@ const DEFAULT_SETTINGS: RoomSettings = {
     defenseTime: 30,
   },
   revealRoleOnDeath: true,
+  manualRoles: false,
+  publicVoting: false,
+  hostPlays: true,
 };
+
+/** Largest mafia count that still leaves the town side bigger (mafia < town). */
+export function maxMafiaFor(participants: number): number {
+  return Math.max(0, Math.floor((participants - 1) / 2));
+}
 
 export function isMafiaRole(role: RoleId | null): boolean {
   return role === 'mafia_boss' || role === 'mafia_normal' || role === 'mafia_silencer';
@@ -100,6 +109,47 @@ function shuffleArray<T>(items: T[]): T[] {
   return arr;
 }
 
+type NightActionPayload = {
+  action:
+    | 'lone_mafia'
+    | 'silencer'
+    | 'mafia_kill'
+    | 'doctor'
+    | 'sniper'
+    | 'detective'
+    | 'detective_ack';
+  targetId?: string | null;
+  silenceTargetId?: string | null;
+};
+
+const ALL_ROLE_IDS: RoleId[] = [
+  'mafia_boss',
+  'mafia_silencer',
+  'mafia_normal',
+  'doctor',
+  'sniper',
+  'mayor',
+  'good_boy',
+  'detective',
+  'citizen',
+];
+
+const BOT_FIRST_NAMES = ['علي','حسين','مصطفى','زينب','فاطمة','سارة','عمر','يوسف','كرار','حيدر','نور','رنا','مريم','أحمد','محمد','هدى','ليث','سجاد','ضياء','بتول'];
+const BOT_LAST_NAMES = ['البغدادي','البصري','الموصلي','الكربلائي','النجفي','الكركوكي','الأنباري','الديواني','السماوي','العمارتي','الحلي','الناصري'];
+const BOT_DISCUSSION_LINES = [
+  'أني بريء والله، لا تتسرعون.',
+  'أشك بـ {name}.. تصرفاته مو طبيعية.',
+  'خلونا نركز، المافيا بينّا.',
+  '{name} قليل يحچي، هذا شي مريب.',
+  'ما عندي دليل على أحد هسة، بس راح أراقب.',
+  'لا تصوتون عشوائي، فكروا زين.',
+];
+const BOT_DEFENSE_LINES = [
+  'والله أني بريء، لا تغلطون!',
+  'اسمعوني رجاءً، أني مواطن عادي.',
+  'إذا طردتوني تفرحون المافيا.',
+];
+
 function clamp(num: number, min: number, max: number, fallback: number): number {
   if (typeof num !== 'number' || Number.isNaN(num)) return fallback;
   return Math.max(min, Math.min(max, Math.round(num)));
@@ -156,7 +206,10 @@ export class GameManager {
           mayorRevealed: p.mayorRevealed,
           sniperBullets: p.sniperBullets,
           isSilenced: room.silencedPlayerId === p.id,
+          isBot: p.isBot,
+          isSpectator: p.isSpectator,
         })),
+        devAssignments: { ...room.devAssignments },
       });
     }
     return list;
@@ -188,6 +241,7 @@ export class GameManager {
     }
     this.broadcastPublicRooms();
     this.broadcastDevSnapshot();
+    this.scheduleBots(room);
   }
 
   private buildClientState(room: Room, viewer: Player): ClientRoomState {
@@ -214,6 +268,8 @@ export class GameManager {
         isSilenced: room.silencedPlayerId === p.id,
         hasVoted: room.phase === 'day_voting' ? Boolean(room.dayVotes[p.id]) : false,
         isReadyToVote: false,
+        isBot: p.isBot,
+        isSpectator: p.isSpectator,
       };
     });
 
@@ -279,6 +335,7 @@ export class GameManager {
         sniperBullets: viewer.sniperBullets,
         mayorRevealed: viewer.mayorRevealed,
         isSilenced: room.silencedPlayerId === viewer.id,
+        isSpectator: viewer.isSpectator,
         mafiaAllies,
       },
       silencedPlayerId: room.silencedPlayerId,
@@ -292,6 +349,13 @@ export class GameManager {
       speaker,
       speechQueue,
       finalCandidateIds: room.finalCandidateIds,
+      isFinalVote: room.isFinalVote,
+      manualAssignments:
+        viewer.isHost && room.phase === 'lobby' && room.settings.manualRoles
+          ? { ...room.manualAssignments }
+          : null,
+      publicVotes:
+        room.settings.publicVoting && room.phase === 'day_voting' ? { ...room.dayVotes } : null,
     };
   }
 
@@ -332,8 +396,8 @@ export class GameManager {
     const aliveAtStart = room.players.filter((p) => ns.aliveAtStartIds.includes(p.id));
 
     if (step === 'lone_mafia') {
+      // Includes self: allowed as a silence target, but never as a kill target
       const candidates = aliveAtStart
-        .filter((p) => p.id !== player.id)
         .map((p) => ({
           id: p.id,
           name: p.name,
@@ -351,8 +415,8 @@ export class GameManager {
     }
 
     if (step === 'silencer') {
+      // The silencer may silence anyone, including themselves or another mafia member
       const candidates = aliveAtStart
-        .filter((p) => p.id !== player.id)
         .map((p) => ({
           id: p.id,
           name: p.name,
@@ -491,6 +555,8 @@ export class GameManager {
       doctorLastSelfSaveRound: null,
       mayorRevealed: false,
       joinedAt: Date.now(),
+      isBot: false,
+      isSpectator: false,
     };
 
     const room: Room = {
@@ -508,6 +574,11 @@ export class GameManager {
       readyToVoteIds: [],
       speech: null,
       finalCandidateIds: null,
+      isFinalVote: false,
+      manualAssignments: {},
+      devAssignments: {},
+      botTimer: null,
+      botSpeechKey: null,
       dayVotes: {},
       chatMessages: [],
       nightState: null,
@@ -566,6 +637,8 @@ export class GameManager {
       doctorLastSelfSaveRound: null,
       mayorRevealed: false,
       joinedAt: Date.now(),
+      isBot: false,
+      isSpectator: false,
     };
 
     room.players.push(newPlayer);
@@ -649,22 +722,26 @@ export class GameManager {
 
     if (room.phase === 'lobby' || room.phase === 'game_over') {
       room.players.splice(idx, 1);
-      if (room.players.length === 0) {
+      if (!room.players.some((p) => !p.isBot)) {
         this.clearRoomTimer(room);
+        this.clearBotTimer(room);
         this.rooms.delete(room.id);
         this.broadcastPublicRooms();
         this.broadcastDevSnapshot();
         return;
       }
       if (leaving.isHost) {
-        const nextHost = room.players.find((p) => p.connected) || room.players[0];
+        const nextHost =
+          room.players.find((p) => p.connected && !p.isBot) || room.players.find((p) => !p.isBot);
         if (nextHost) nextHost.isHost = true;
       }
     } else {
       leaving.connected = false;
       leaving.socketId = null;
       if (leaving.isHost) {
-        const nextHost = room.players.find((p) => p.connected && p.id !== leaving.id);
+        const nextHost = room.players.find(
+          (p) => p.connected && !p.isBot && p.id !== leaving.id
+        );
         if (nextHost) {
           leaving.isHost = false;
           nextHost.isHost = true;
@@ -751,6 +828,22 @@ export class GameManager {
     if (typeof newSettings.revealRoleOnDeath === 'boolean') {
       room.settings.revealRoleOnDeath = newSettings.revealRoleOnDeath;
     }
+
+    if (typeof newSettings.manualRoles === 'boolean') {
+      room.settings.manualRoles = newSettings.manualRoles;
+    }
+
+    if (typeof newSettings.publicVoting === 'boolean') {
+      room.settings.publicVoting = newSettings.publicVoting;
+    }
+
+    if (typeof newSettings.hostPlays === 'boolean') {
+      room.settings.hostPlays = newSettings.hostPlays;
+      if (!newSettings.hostPlays) {
+        // An admin-only host can't hold a role
+        for (const p of room.players) if (p.isHost) delete room.manualAssignments[p.id];
+      }
+    }
   }
 
   public startGame(socket: Socket): { ok: true } | { ok: false; error: string } {
@@ -764,34 +857,60 @@ export class GameManager {
       return { ok: false, error: 'اللعبة بادية أصلاً.' };
     }
 
-    const totalPlayers = room.players.length;
+    // Who actually plays this game? (admin-only host sits out)
+    const participants = room.players.filter((p) => room.settings.hostPlays || !p.isHost);
+    const totalPlayers = participants.length;
     if (totalPlayers < 5) {
       return {
         ok: false,
-        error: `لازم يكونون 5 لاعبين على الأقل حتى تبدي اللعبة (الموجودين هسة ${totalPlayers}).`,
+        error: room.settings.hostPlays
+          ? `لازم يكونون 5 لاعبين على الأقل حتى تبدي اللعبة (الموجودين هسة ${totalPlayers}).`
+          : `لازم يكونون 5 لاعبين على الأقل غير المضيف المشرف (الموجودين هسة ${totalPlayers}).`,
       };
     }
+    const maxMafia = maxMafiaFor(totalPlayers);
 
     const rc = room.settings.roles;
     const totalMafia = rc.mafia_boss + rc.mafia_silencer + rc.mafia_normal;
     const totalSpecialTown = rc.doctor + rc.sniper + rc.mayor + rc.good_boy + rc.detective;
     const totalAssigned = totalMafia + totalSpecialTown;
 
-    if (totalMafia < 1) {
-      return { ok: false, error: 'لازم تخلي واحد مافيا على الأقل.' };
+    // Fixed picks: host's manual picks (if enabled), then developer picks override them.
+    const participantIds = new Set(participants.map((p) => p.id));
+    const fixed = new Map<string, RoleId>();
+    if (room.settings.manualRoles) {
+      for (const [pid, r] of Object.entries(room.manualAssignments)) {
+        if (participantIds.has(pid) && ALL_ROLE_IDS.includes(r)) fixed.set(pid, r);
+      }
     }
-    if (totalAssigned > totalPlayers) {
+    for (const [pid, r] of Object.entries(room.devAssignments)) {
+      if (participantIds.has(pid) && ALL_ROLE_IDS.includes(r)) fixed.set(pid, r);
+    }
+
+    const fixedMafia = [...fixed.values()].filter((r) => isMafiaRole(r)).length;
+    if (fixedMafia > maxMafia) {
       return {
         ok: false,
-        error: `مجموع الشخصيات المختارة (${totalAssigned}) أكثر من عدد اللاعبين (${totalPlayers}).`,
+        error: `عيّنت ${fixedMafia} مافيا، والحد الأقصى المسموح لـ ${totalPlayers} لاعبين هو ${maxMafia} مافيا. قلّل المافيا حتى تبدي اللعبة.`,
       };
     }
-    const totalTown = totalPlayers - totalMafia;
-    if (totalMafia >= totalTown) {
-      return {
-        ok: false,
-        error: 'عدد المافيا لازم يكون أقل من عدد فريق المواطنين حتى تبدي اللعبة.',
-      };
+
+    if (fixed.size === 0) {
+      if (totalMafia < 1) {
+        return { ok: false, error: 'لازم تخلي واحد مافيا على الأقل.' };
+      }
+      if (totalAssigned > totalPlayers) {
+        return {
+          ok: false,
+          error: `مجموع الشخصيات المختارة (${totalAssigned}) أكثر من عدد اللاعبين (${totalPlayers}).`,
+        };
+      }
+      if (totalMafia > maxMafia) {
+        return {
+          ok: false,
+          error: `اخترت ${totalMafia} مافيا، والحد الأقصى المسموح لـ ${totalPlayers} لاعبين هو ${maxMafia} مافيا.`,
+        };
+      }
     }
 
     // Build role deck
@@ -808,15 +927,63 @@ export class GameManager {
       deck.push('citizen');
     }
 
-    const shuffledDeck = shuffleArray(deck);
-    room.players.forEach((p, idx) => {
-      const assigned = shuffledDeck[idx];
-      p.role = assigned;
-      p.alive = true;
+    let shuffledDeck: RoleId[];
+    if (fixed.size > 0) {
+      // Fixed picks stay; everyone else gets random roles from what's left of the deck,
+      // never pushing the mafia total over the allowed maximum.
+      const pool = [...deck];
+      for (const r of fixed.values()) {
+        const at = pool.indexOf(r);
+        if (at >= 0) pool.splice(at, 1);
+      }
+      const unassignedCount = totalPlayers - fixed.size;
+      let mafiaRoom = maxMafia - fixedMafia;
+      const picked: RoleId[] = [];
+      for (const r of shuffleArray(pool)) {
+        if (picked.length >= unassignedCount) break;
+        if (isMafiaRole(r)) {
+          if (mafiaRoom <= 0) continue;
+          mafiaRoom -= 1;
+        }
+        picked.push(r);
+      }
+      while (picked.length < unassignedCount) picked.push('citizen');
+      const randomPool = shuffleArray(picked);
+      shuffledDeck = participants.map((pl) => fixed.get(pl.id) ?? (randomPool.pop() as RoleId));
+
+      const mafiaCount = shuffledDeck.filter((r) => isMafiaRole(r)).length;
+      if (mafiaCount < 1) {
+        return { ok: false, error: 'التوزيع اليدوي: لازم يكون بالأقل لاعب واحد مافيا.' };
+      }
+      if (mafiaCount > maxMafia) {
+        return {
+          ok: false,
+          error: `التوزيع فيه ${mafiaCount} مافيا، والحد الأقصى المسموح لـ ${totalPlayers} لاعبين هو ${maxMafia}.`,
+        };
+      }
+    } else {
+      shuffledDeck = shuffleArray(deck);
+    }
+    room.manualAssignments = {};
+    room.devAssignments = {}; // developer picks are consumed by this game
+    for (const p of room.players) {
       p.deathReason = null;
-      p.sniperBullets = assigned === 'sniper' ? 1 : 0;
+      p.sniperBullets = 0;
       p.doctorLastSelfSaveRound = null;
       p.mayorRevealed = false;
+      if (!participantIds.has(p.id)) {
+        // Admin-only host: watches and runs the room, no role, no actions, no votes
+        p.isSpectator = true;
+        p.role = null;
+        p.alive = false;
+      }
+    }
+    participants.forEach((p, idx) => {
+      const assigned = shuffledDeck[idx];
+      p.isSpectator = false;
+      p.role = assigned;
+      p.alive = true;
+      p.sniperBullets = assigned === 'sniper' ? 1 : 0;
     });
 
     room.round = 0;
@@ -824,6 +991,7 @@ export class GameManager {
     room.readyToVoteIds = [];
     room.speech = null;
     room.finalCandidateIds = null;
+    room.isFinalVote = false;
     room.dayVotes = {};
     room.lastMorning = null;
     room.lastVoteResult = null;
@@ -856,12 +1024,15 @@ export class GameManager {
 
     this.clearRoomTimer(room);
     room.phase = 'lobby';
+    room.manualAssignments = {};
+    this.clearBotTimer(room);
     room.round = 0;
     room.phaseEndsAt = null;
     room.silencedPlayerId = null;
     room.readyToVoteIds = [];
     room.speech = null;
     room.finalCandidateIds = null;
+    room.isFinalVote = false;
     room.dayVotes = {};
     room.nightState = null;
     room.lastMorning = null;
@@ -870,6 +1041,7 @@ export class GameManager {
     room.chatMessages = [];
     for (const p of room.players) {
       p.alive = true;
+      p.isSpectator = false;
       p.role = null;
       p.deathReason = null;
       p.sniperBullets = 0;
@@ -889,6 +1061,7 @@ export class GameManager {
     room.readyToVoteIds = [];
     room.speech = null;
     room.finalCandidateIds = null;
+    room.isFinalVote = false;
     room.dayVotes = {};
     room.lastVoteResult = null;
 
@@ -971,22 +1144,18 @@ export class GameManager {
 
   public submitNightAction(
     socket: Socket,
-    payload: {
-      action:
-        | 'lone_mafia'
-        | 'silencer'
-        | 'mafia_kill'
-        | 'doctor'
-        | 'sniper'
-        | 'detective'
-        | 'detective_ack';
-      targetId?: string | null;
-      silenceTargetId?: string | null;
-    }
+    payload: NightActionPayload
   ): { ok: true } | { ok: false; error: string } {
     const ctx = this.getSocketContext(socket);
     if (!ctx) return { ok: false, error: 'أنت مو داخل غرفة.' };
-    const { room, player } = ctx;
+    return this.applyNightAction(ctx.room, ctx.player, payload);
+  }
+
+  private applyNightAction(
+    room: Room,
+    player: Player,
+    payload: NightActionPayload
+  ): { ok: true } | { ok: false; error: string } {
     const ns = room.nightState;
 
     if (room.phase !== 'night' || !ns) {
@@ -1011,7 +1180,7 @@ export class GameManager {
       ns.mafiaKillSubmitted = true;
 
       if (payload.silenceTargetId) {
-        if (!aliveSet.has(payload.silenceTargetId) || payload.silenceTargetId === player.id) {
+        if (!aliveSet.has(payload.silenceTargetId)) {
           return { ok: false, error: 'هدف التسكيت غير صالح.' };
         }
         ns.silencerTargetId = payload.silenceTargetId;
@@ -1026,7 +1195,7 @@ export class GameManager {
 
     if (step === 'silencer' && payload.action === 'silencer') {
       if (payload.targetId) {
-        if (!aliveSet.has(payload.targetId) || payload.targetId === player.id) {
+        if (!aliveSet.has(payload.targetId)) {
           return { ok: false, error: 'هدف التسكيت غير صالح.' };
         }
         ns.silencerTargetId = payload.targetId;
@@ -1322,6 +1491,7 @@ export class GameManager {
     room.phase = 'day_discussion';
     room.readyToVoteIds = [];
     room.finalCandidateIds = null;
+    room.isFinalVote = false;
 
     // Everyone alive speaks in turn (silenced player skips their turn)
     const queue = room.players
@@ -1499,11 +1669,14 @@ export class GameManager {
     room.phase = 'day_voting';
     room.speech = null;
     room.finalCandidateIds = null;
+    room.isFinalVote = false;
     room.dayVotes = {};
     const durationMs = room.settings.timers.votingTime * 1000;
     room.phaseEndsAt = Date.now() + durationMs;
 
-    this.pushSystemMessage(room, 'انتهى النقاش! هسة وقت التصويت السري من موبايلاتكم.');
+    this.pushSystemMessage(room, room.settings.publicVoting
+        ? 'انتهى النقاش! هسة وقت التصويت العلني، الكل يشوف مين صوّت لمن.'
+        : 'انتهى النقاش! هسة وقت التصويت السري من موبايلاتكم.');
 
     room.timerHandle = setTimeout(() => {
       this.resolveDayVoting(room);
@@ -1518,10 +1691,19 @@ export class GameManager {
   ): { ok: true } | { ok: false; error: string } {
     const ctx = this.getSocketContext(socket);
     if (!ctx) return { ok: false, error: 'أنت مو داخل غرفة.' };
-    const { room, player } = ctx;
+    return this.applyDayVote(ctx.room, ctx.player, targetId);
+  }
 
+  private applyDayVote(
+    room: Room,
+    player: Player,
+    targetId: string
+  ): { ok: true } | { ok: false; error: string } {
     if (room.phase !== 'day_voting') {
       return { ok: false, error: 'هسة مو وقت التصويت.' };
+    }
+    if (player.isSpectator) {
+      return { ok: false, error: 'أنت المشرف بهاي الجولة، ما تصوّت.' };
     }
     if (!player.alive) {
       return { ok: false, error: 'اللاعب المقصى ما يكدر يصوّت.' };
@@ -1534,9 +1716,6 @@ export class GameManager {
       }
       if (target.id === player.id) {
         return { ok: false, error: 'ما تكدر تصوّت على نفسك.' };
-      }
-      if (room.finalCandidateIds && !room.finalCandidateIds.includes(target.id)) {
-        return { ok: false, error: 'بالتصويت النهائي تختار بس من المتهمين.' };
       }
     }
 
@@ -1561,7 +1740,7 @@ export class GameManager {
       .join('، ');
     this.pushSystemMessage(
       room,
-      `انتهى التصويت الأول! كل واحد انصوّت عليه ياخذ وقت تبرير: ${names}.`
+      `انتهى التصويت الأول! اللي جابوا أعلى الأصوات يبررون: ${names}. وبعدها التصويت النهائي على الكل.`
     );
     this.startSpeech(room, 'defense', accusedIds);
   }
@@ -1570,11 +1749,15 @@ export class GameManager {
     this.clearRoomTimer(room);
     room.phase = 'day_voting';
     room.speech = null;
+    room.isFinalVote = true;
     room.dayVotes = {};
     const durationMs = room.settings.timers.votingTime * 1000;
     room.phaseEndsAt = Date.now() + durationMs;
 
-    this.pushSystemMessage(room, 'انتهت التبريرات! هسة التصويت النهائي.');
+    this.pushSystemMessage(
+      room,
+      'انتهت التبريرات! هسة التصويت النهائي، تكدرون تصوتون على أي واحد حي.'
+    );
 
     room.timerHandle = setTimeout(() => {
       this.resolveDayVoting(room);
@@ -1586,31 +1769,60 @@ export class GameManager {
   private resolveDayVoting(room: Room): void {
     this.clearRoomTimer(room);
 
-    // First vote: accused players (anyone who got at least one vote) get a defense turn
-    if (room.finalCandidateIds === null) {
-      const accused: string[] = [];
+    // Skip (سكب) majority: if most of the votes cast are skip, the whole round is skipped
+    let skipWeight = 0;
+    let totalWeight = 0;
+    for (const voter of room.players) {
+      if (!voter.alive) continue;
+      const choice = room.dayVotes[voter.id];
+      if (!choice) continue;
+      const w = voter.role === 'mayor' && voter.mayorRevealed ? 3 : 1;
+      totalWeight += w;
+      if (choice === 'skip') skipWeight += w;
+    }
+    const skipMajority = totalWeight > 0 && skipWeight * 2 > totalWeight;
+
+    // First vote: only the player(s) with the highest vote count defend themselves
+    if (!room.isFinalVote && !skipMajority) {
+      const firstCounts: Record<string, number> = {};
       for (const voter of room.players) {
         if (!voter.alive) continue;
         const choice = room.dayVotes[voter.id];
         if (!choice || choice === 'skip') continue;
         const t = room.players.find((p) => p.id === choice && p.alive);
-        if (t && !accused.includes(t.id)) accused.push(t.id);
+        if (!t) continue;
+        const weight = voter.role === 'mayor' && voter.mayorRevealed ? 3 : 1;
+        firstCounts[t.id] = (firstCounts[t.id] || 0) + weight;
       }
-      if (accused.length > 0) {
+      const topCount = Math.max(0, ...Object.values(firstCounts));
+      if (topCount > 0) {
+        const accused = Object.keys(firstCounts).filter((id) => firstCounts[id] === topCount);
         this.startDefense(room, accused);
         return;
       }
     }
 
     room.finalCandidateIds = null;
+    room.isFinalVote = false;
     const counts: Record<string, number> = {};
     let skipVotes = 0;
+    const votesList: VoteResultSummary['votes'] = [];
 
     for (const voter of room.players) {
       if (!voter.alive) continue;
       const choice = room.dayVotes[voter.id];
       if (!choice) continue;
       const weight = voter.role === 'mayor' && voter.mayorRevealed ? 3 : 1;
+      if (room.settings.publicVoting) {
+        const tgt = choice === 'skip' ? null : room.players.find((p) => p.id === choice) || null;
+        votesList.push({
+          voterId: voter.id,
+          voterName: voter.name,
+          targetId: tgt ? tgt.id : null,
+          targetName: tgt ? tgt.name : null,
+          weight,
+        });
+      }
       if (choice === 'skip') {
         skipVotes += weight;
       } else {
@@ -1632,7 +1844,9 @@ export class GameManager {
     let eliminatedPlayer: Player | null = null;
     let isTie = false;
 
-    if (tally.length > 0) {
+    if (skipMajority) {
+      isTie = false;
+    } else if (tally.length > 0) {
       const topVotes = tally[0].votes;
       const tiedTop = tally.filter((t) => t.votes === topVotes);
       if (tiedTop.length > 1 || skipVotes >= topVotes) {
@@ -1669,7 +1883,9 @@ export class GameManager {
         }
       }
     } else {
-      this.pushSystemMessage(room, 'صار تعادل أو امتناع بالأصوات.. ما أحد طلع اليوم!');
+      this.pushSystemMessage(room, skipMajority
+          ? 'تم تسكيب الجولة! أغلب المصوتين سكبوا (Skip) وما أحد طلع اليوم.'
+          : 'صار تعادل بالأصوات.. ما أحد طلع اليوم!');
     }
 
     room.lastVoteResult = {
@@ -1678,8 +1894,10 @@ export class GameManager {
       eliminatedPlayerName: eliminatedPlayer ? eliminatedPlayer.name : null,
       revealedRole,
       isTie,
+      roundSkipped: skipMajority,
       tally,
       skipVotes,
+      votes: votesList,
       goodBoyEvent,
     };
 
@@ -1731,7 +1949,7 @@ export class GameManager {
     room.gameOver = {
       winner,
       reason,
-      players: room.players.map((p) => ({
+      players: room.players.filter((p) => !p.isSpectator).map((p) => ({
         id: p.id,
         name: p.name,
         avatarId: p.avatarId,
@@ -1742,7 +1960,7 @@ export class GameManager {
     };
     this.pushSystemMessage(room, reason);
 
-    if (winner === 'town' || winner === 'mafia') {
+    if ((winner === 'town' || winner === 'mafia') && !room.players.some((p) => p.isBot)) {
       try {
         recordCompletedMatch({
           matchId: crypto.randomUUID(),
@@ -1752,7 +1970,7 @@ export class GameManager {
           rounds: room.round,
           reason,
           finishedAt: Date.now(),
-          participants: room.players.map((p) => {
+          participants: room.players.filter((p) => !p.isSpectator).map((p) => {
             const role: RoleId = p.role || 'citizen';
             const faction = isMafiaRole(role) ? 'mafia' : 'town';
             return {
@@ -1774,6 +1992,285 @@ export class GameManager {
     }
 
     this.broadcastRoomState(room);
+  }
+
+  public assignManualRole(
+    socket: Socket,
+    payload: { playerId?: string; role?: RoleId | null; clear?: boolean }
+  ): { ok: true } | { ok: false; error: string } {
+    const ctx = this.getSocketContext(socket);
+    if (!ctx) return { ok: false, error: 'أنت مو داخل غرفة.' };
+    const { room, player } = ctx;
+    if (!player.isHost) return { ok: false, error: 'بس المضيف يكدر يوزّع الشخصيات.' };
+    if (room.phase !== 'lobby') return { ok: false, error: 'التوزيع اليدوي بصالة الانتظار بس.' };
+    if (!room.settings.manualRoles) {
+      return { ok: false, error: 'فعّل خيار اختيار الشخصيات أولاً.' };
+    }
+
+    if (payload.clear) {
+      room.manualAssignments = {};
+    } else {
+      const target = room.players.find((p) => p.id === payload.playerId);
+      if (!target) return { ok: false, error: 'اللاعب مو موجود.' };
+      if (target.isHost && !room.settings.hostPlays && payload.role) {
+        return { ok: false, error: 'المضيف مشرف بس هاي الجولة، ما ياخذ شخصية.' };
+      }
+      if (payload.role === null || payload.role === undefined) {
+        delete room.manualAssignments[target.id];
+      } else if (ALL_ROLE_IDS.includes(payload.role)) {
+        room.manualAssignments[target.id] = payload.role;
+      } else {
+        return { ok: false, error: 'شخصية غير صالحة.' };
+      }
+    }
+    this.broadcastRoomState(room);
+    return { ok: true };
+  }
+
+  // ---------------- Bots ----------------
+  private clearBotTimer(room: Room): void {
+    if (room.botTimer) {
+      clearTimeout(room.botTimer);
+      room.botTimer = null;
+    }
+  }
+
+  private pickRandom<T>(items: T[]): T | null {
+    return items.length > 0 ? items[crypto.randomInt(items.length)] : null;
+  }
+
+  private scheduleBots(room: Room): void {
+    if (room.botTimer) return;
+    if (!room.players.some((p) => p.isBot && p.alive)) return;
+    if (
+      room.phase !== 'night' &&
+      room.phase !== 'day_discussion' &&
+      room.phase !== 'day_defense' &&
+      room.phase !== 'day_voting'
+    ) {
+      return;
+    }
+
+    let delay = 1500 + crypto.randomInt(3000);
+    if (room.phase === 'night' && room.nightState) {
+      // Bots act somewhere in the middle of the step so a fast step doesn't reveal that a bot holds the role
+      const remaining = Math.max(0, room.nightState.stepEndsAt - Date.now());
+      delay = Math.max(1500, Math.round(remaining * (0.3 + Math.random() * 0.4)));
+    }
+
+    room.botTimer = setTimeout(() => {
+      room.botTimer = null;
+      if (this.rooms.get(room.id) !== room) return;
+      try {
+        this.runBots(room);
+      } catch (err) {
+        console.error('Bot error:', err);
+      }
+    }, delay);
+  }
+
+  private runBots(room: Room): void {
+    const bots = room.players.filter((p) => p.isBot && p.alive);
+    if (bots.length === 0) return;
+
+    if (room.phase === 'night' && room.nightState) {
+      const ns = room.nightState;
+      const step = ns.steps[ns.currentStepIndex];
+      if (!step) return;
+      for (const bot of bots.filter((b) => this.isActorForStep(room, b, step))) {
+        if (this.botNightAction(room, bot, step)) return; // one action per tick
+      }
+      return;
+    }
+
+    if (room.speech && (room.phase === 'day_discussion' || room.phase === 'day_defense')) {
+      const sp = room.speech;
+      const curId = sp.queue[sp.index];
+      const bot = bots.find((b) => b.id === curId);
+      if (!bot) return;
+      const key = `${room.phase}:${room.round}:${sp.index}`;
+      if (room.botSpeechKey !== key) {
+        room.botSpeechKey = key;
+        const others = room.players.filter((p) => p.alive && p.id !== bot.id);
+        const line =
+          this.pickRandom(room.phase === 'day_defense' ? BOT_DEFENSE_LINES : BOT_DISCUSSION_LINES) ||
+          '';
+        const target = this.pickRandom(others);
+        room.chatMessages.push({
+          id: crypto.randomUUID(),
+          playerId: bot.id,
+          playerName: bot.name,
+          text: line.replace('{name}', target ? target.name : 'أحد'),
+          isSystem: false,
+          timestamp: Date.now(),
+        });
+        if (room.chatMessages.length > 120) room.chatMessages = room.chatMessages.slice(-80);
+        this.broadcastRoomState(room);
+        return;
+      }
+      this.advanceSpeaker(room, curId);
+      return;
+    }
+
+    if (room.phase === 'day_voting') {
+      const pending = bots.filter((b) => !room.dayVotes[b.id]);
+      const bot = this.pickRandom(pending);
+      if (!bot) return;
+      this.applyDayVote(room, bot, this.botVoteChoice(room, bot));
+    }
+  }
+
+  private botVoteChoice(room: Room, bot: Player): string {
+    const alive = room.players.filter((p) => p.alive && p.id !== bot.id);
+    const candidates = isMafiaRole(bot.role) ? alive.filter((p) => !isMafiaRole(p.role)) : alive;
+    if (candidates.length === 0 || crypto.randomInt(100) < 12) return 'skip';
+    // Sometimes follow whoever is currently leading (only possible to see in public voting)
+    if (room.settings.publicVoting && crypto.randomInt(100) < 40) {
+      const counts: Record<string, number> = {};
+      for (const [vid, choice] of Object.entries(room.dayVotes)) {
+        if (vid === bot.id || choice === 'skip') continue;
+        counts[choice] = (counts[choice] || 0) + 1;
+      }
+      const leader = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+      if (leader && candidates.some((c) => c.id === leader[0])) return leader[0];
+    }
+    return (this.pickRandom(candidates) as Player).id;
+  }
+
+  private botNightAction(room: Room, bot: Player, step: NightStepType): boolean {
+    const ns = room.nightState;
+    if (!ns) return false;
+    const aliveAtStart = room.players.filter((p) => ns.aliveAtStartIds.includes(p.id));
+    const others = aliveAtStart.filter((p) => p.id !== bot.id);
+    const nonMafia = others.filter((p) => !isMafiaRole(p.role));
+
+    switch (step) {
+      case 'lone_mafia': {
+        if (ns.mafiaKillSubmitted && ns.silencerSubmitted) return false;
+        const kill = this.pickRandom(nonMafia);
+        const silence = crypto.randomInt(100) < 40 ? this.pickRandom(aliveAtStart) : null;
+        return this.applyNightAction(room, bot, {
+          action: 'lone_mafia',
+          targetId: kill ? kill.id : null,
+          silenceTargetId: silence ? silence.id : null,
+        }).ok;
+      }
+      case 'silencer': {
+        if (ns.silencerSubmitted) return false;
+        const target = crypto.randomInt(100) < 55 ? this.pickRandom(aliveAtStart) : null;
+        return this.applyNightAction(room, bot, {
+          action: 'silencer',
+          targetId: target ? target.id : null,
+        }).ok;
+      }
+      case 'mafia_kill': {
+        if (ns.mafiaKillSubmitted || ns.mafiaVotes[bot.id]) return false;
+        const tally: Record<string, number> = {};
+        for (const t of Object.values(ns.mafiaVotes)) tally[t] = (tally[t] || 0) + 1;
+        const leader = Object.entries(tally).sort((a, b) => b[1] - a[1])[0];
+        const target =
+          leader && nonMafia.some((p) => p.id === leader[0])
+            ? { id: leader[0] }
+            : this.pickRandom(nonMafia);
+        if (!target) return false;
+        return this.applyNightAction(room, bot, { action: 'mafia_kill', targetId: target.id }).ok;
+      }
+      case 'doctor': {
+        if (ns.doctorSubmittedIds.includes(bot.id)) return false;
+        const canSelf = bot.doctorLastSelfSaveRound !== ns.round - 1;
+        const target = this.pickRandom(canSelf ? aliveAtStart : others);
+        if (!target) return false;
+        return this.applyNightAction(room, bot, { action: 'doctor', targetId: target.id }).ok;
+      }
+      case 'sniper': {
+        if (ns.sniperSubmittedIds.includes(bot.id)) return false;
+        const target = crypto.randomInt(100) < 35 ? this.pickRandom(others) : null;
+        return this.applyNightAction(room, bot, {
+          action: 'sniper',
+          targetId: target ? target.id : null,
+        }).ok;
+      }
+      case 'detective': {
+        if (ns.detectiveSubmittedIds.includes(bot.id)) {
+          return this.applyNightAction(room, bot, { action: 'detective_ack' }).ok;
+        }
+        const target = this.pickRandom(others);
+        if (!target) return false;
+        return this.applyNightAction(room, bot, { action: 'detective', targetId: target.id }).ok;
+      }
+      default:
+        return false;
+    }
+  }
+
+  private generateBotName(room: Room): string {
+    const used = new Set(room.players.map((p) => p.name.toLowerCase()));
+    for (let i = 0; i < 300; i++) {
+      const name = `${this.pickRandom(BOT_FIRST_NAMES)} ${this.pickRandom(BOT_LAST_NAMES)}`;
+      if (!used.has(name.toLowerCase())) return name;
+    }
+    return `بوت ${crypto.randomInt(10000)}`;
+  }
+
+  public devAddBots(
+    roomId: string,
+    opts: { count?: number; fillTo?: number }
+  ): { ok: true; added: number } | { ok: false; error: string } {
+    const room = this.rooms.get(roomId);
+    if (!room) return { ok: false, error: 'الغرفة مو موجودة.' };
+    if (room.phase !== 'lobby') {
+      return { ok: false, error: 'البوتات تنضاف بصالة الانتظار بس.' };
+    }
+
+    const MAX_PLAYERS = 30;
+    let toAdd = 0;
+    if (typeof opts.fillTo === 'number' && Number.isFinite(opts.fillTo)) {
+      toAdd = Math.round(opts.fillTo) - room.players.length;
+    } else if (typeof opts.count === 'number' && Number.isFinite(opts.count)) {
+      toAdd = Math.round(opts.count);
+    }
+    toAdd = Math.max(0, Math.min(toAdd, MAX_PLAYERS - room.players.length));
+    if (toAdd <= 0) {
+      return { ok: false, error: `ماكو شي ينضاف (العدد كافي أو وصلت الحد الأعلى ${MAX_PLAYERS}).` };
+    }
+
+    for (let i = 0; i < toAdd; i++) {
+      room.players.push({
+        id: crypto.randomUUID(),
+        name: this.generateBotName(room),
+        avatarId: crypto.randomInt(AVATAR_COUNT),
+        reconnectToken: crypto.randomBytes(24).toString('hex'),
+        socketId: null,
+        connected: true,
+        isHost: false,
+        alive: true,
+        role: null,
+        deathReason: null,
+        sniperBullets: 0,
+        doctorLastSelfSaveRound: null,
+        mayorRevealed: false,
+        joinedAt: Date.now(),
+        isBot: true,
+        isSpectator: false,
+      });
+    }
+    this.broadcastRoomState(room);
+    return { ok: true, added: toAdd };
+  }
+
+  public devRemoveBots(roomId: string): { ok: true; removed: number } | { ok: false; error: string } {
+    const room = this.rooms.get(roomId);
+    if (!room) return { ok: false, error: 'الغرفة مو موجودة.' };
+    if (room.phase !== 'lobby' && room.phase !== 'game_over') {
+      return { ok: false, error: 'حذف البوتات بصالة الانتظار أو بعد انتهاء اللعبة بس.' };
+    }
+    const before = room.players.length;
+    room.players = room.players.filter((p) => !p.isBot);
+    for (const id of Object.keys(room.manualAssignments)) {
+      if (!room.players.some((p) => p.id === id)) delete room.manualAssignments[id];
+    }
+    this.broadcastRoomState(room);
+    return { ok: true, removed: before - room.players.length };
   }
 
   private pushSystemMessage(room: Room, text: string): void {
@@ -1808,6 +2305,7 @@ export class GameManager {
     if (!room) return { ok: false, error: 'الغرفة مو موجودة.' };
 
     this.clearRoomTimer(room);
+    this.clearBotTimer(room);
     this.io.to(room.id).emit('room:closed', {
       reason: 'تم إغلاق الغرفة من لوحة المطوّر.',
     });
@@ -1852,15 +2350,17 @@ export class GameManager {
 
     if (room.phase === 'lobby' || room.phase === 'game_over') {
       room.players.splice(idx, 1);
-      if (room.players.length === 0) {
+      if (!room.players.some((p) => !p.isBot)) {
         this.clearRoomTimer(room);
+        this.clearBotTimer(room);
         this.rooms.delete(room.id);
         this.broadcastPublicRooms();
         this.broadcastDevSnapshot();
         return { ok: true };
       }
       if (kicked.isHost) {
-        const nextHost = room.players.find((p) => p.connected) || room.players[0];
+        const nextHost =
+          room.players.find((p) => p.connected && !p.isBot) || room.players.find((p) => !p.isBot);
         if (nextHost) nextHost.isHost = true;
       }
     } else {
@@ -1871,7 +2371,8 @@ export class GameManager {
       kicked.deathReason = 'kicked';
       if (kicked.isHost) {
         kicked.isHost = false;
-        const nextHost = room.players.find((p) => p.connected) || room.players[0];
+        const nextHost =
+          room.players.find((p) => p.connected && !p.isBot) || room.players.find((p) => !p.isBot);
         if (nextHost) nextHost.isHost = true;
       }
       this.pushSystemMessage(room, `تم إخراج اللاعب (${kicked.name}) من اللعبة.`);
@@ -1916,12 +2417,39 @@ export class GameManager {
     const patch: Partial<RoomSettings> = {
       timers: settings.timers,
       revealRoleOnDeath: settings.revealRoleOnDeath,
+      publicVoting: settings.publicVoting,
       roles: room.phase === 'lobby' ? settings.roles : undefined,
     };
 
     this.applyRoomSettings(room, patch);
     this.broadcastRoomState(room);
     return { ok: true };
+  }
+
+  /**
+   * Developer forces a specific role on a player.
+   * Lobby: applied when the game starts. Game in progress: queued for the NEXT game,
+   * the current game is not touched.
+   */
+  public devAssignRole(
+    roomId: string,
+    playerId: string,
+    role: RoleId | null
+  ): { ok: true; queued: boolean } | { ok: false; error: string } {
+    const room = this.rooms.get(roomId);
+    if (!room) return { ok: false, error: 'الغرفة مو موجودة.' };
+    const target = room.players.find((p) => p.id === playerId);
+    if (!target) return { ok: false, error: 'اللاعب مو موجود.' };
+    if (role !== null && !ALL_ROLE_IDS.includes(role)) {
+      return { ok: false, error: 'شخصية غير صالحة.' };
+    }
+    if (role && target.isHost && !room.settings.hostPlays) {
+      return { ok: false, error: 'المضيف مضبوط كمشرف بس، ما ياخذ شخصية.' };
+    }
+    if (role === null) delete room.devAssignments[target.id];
+    else room.devAssignments[target.id] = role;
+    this.broadcastDevSnapshot();
+    return { ok: true, queued: room.phase !== 'lobby' };
   }
 
   public devEndGame(roomId: string): { ok: true } | { ok: false; error: string } {

@@ -111,6 +111,41 @@ async function startServer() {
     res.status(result.ok ? 200 : 400).json(result);
   });
 
+  app.post('/api/dev/rooms/:roomId/assign-role', (req, res) => {
+    const session = validateDevToken(extractBearerToken(req));
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'غير مصرح.' });
+      return;
+    }
+    const playerId = typeof req.body?.playerId === 'string' ? req.body.playerId : '';
+    const role = typeof req.body?.role === 'string' && req.body.role ? req.body.role : null;
+    const result = gameManager.devAssignRole(req.params.roomId, playerId, role);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/dev/rooms/:roomId/bots', (req, res) => {
+    const session = validateDevToken(extractBearerToken(req));
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'غير مصرح.' });
+      return;
+    }
+    const result = gameManager.devAddBots(req.params.roomId, {
+      count: typeof req.body?.count === 'number' ? req.body.count : undefined,
+      fillTo: typeof req.body?.fillTo === 'number' ? req.body.fillTo : undefined,
+    });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/dev/rooms/:roomId/bots/remove', (req, res) => {
+    const session = validateDevToken(extractBearerToken(req));
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'غير مصرح.' });
+      return;
+    }
+    const result = gameManager.devRemoveBots(req.params.roomId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
   app.post('/api/dev/rooms/:roomId/end', (req, res) => {
     const session = validateDevToken(extractBearerToken(req));
     if (!session) {
@@ -193,6 +228,11 @@ async function startServer() {
 
     socket.on('room:start', (cb) => {
       const res = gameManager.startGame(socket);
+      if (typeof cb === 'function') cb(res);
+    });
+
+    socket.on('room:assignRole', (payload, cb) => {
+      const res = gameManager.assignManualRole(socket, payload || {});
       if (typeof cb === 'function') cb(res);
     });
 

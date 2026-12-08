@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Crosshair,
+  Crown,
   Eye,
   EyeOff,
   LogOut,
@@ -136,7 +137,7 @@ export const GameView: React.FC<GameViewProps> = ({
   }, [room.phase, room.round]);
 
   // Reset my selection when the final vote starts after the defense turns
-  const isFinalVote = room.phase === 'day_voting' && room.finalCandidateIds !== null;
+  const isFinalVote = room.phase === 'day_voting' && room.isFinalVote;
   useEffect(() => {
     setSelectedVoteId(null);
     setMySubmittedVote(null);
@@ -147,7 +148,21 @@ export const GameView: React.FC<GameViewProps> = ({
   }, [room.chatMessages.length]);
 
   const livingPlayers = useMemo(() => room.players.filter((p) => p.alive), [room.players]);
-  const deadPlayers = useMemo(() => room.players.filter((p) => !p.alive), [room.players]);
+  const publicVoteCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    if (!room.publicVotes) return counts;
+    for (const [voterId, choice] of Object.entries(room.publicVotes)) {
+      if (choice === 'skip') continue;
+      const voter = room.players.find((p) => p.id === voterId);
+      counts[choice] = (counts[choice] || 0) + (voter?.mayorRevealed ? 3 : 1);
+    }
+    return counts;
+  }, [room.publicVotes, room.players]);
+  const deadPlayers = useMemo(
+    () => room.players.filter((p) => !p.alive && !p.isSpectator),
+    [room.players]
+  );
+  const gamePlayers = useMemo(() => room.players.filter((p) => !p.isSpectator), [room.players]);
 
   const myRoleMeta = room.me.role ? ROLES_META[room.me.role] : null;
   const mafiaAllyNote =
@@ -333,7 +348,7 @@ export const GameView: React.FC<GameViewProps> = ({
                 <span>1. اختار ضحية القتل:</span>
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {prompt.candidates.map((c) => {
+                {prompt.candidates.filter((c) => c.id !== room.me.id).map((c) => {
                   const selected = nightTargetId === c.id;
                   return (
                     <button
@@ -389,7 +404,10 @@ export const GameView: React.FC<GameViewProps> = ({
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <NoirAvatar avatarId={c.avatarId} name={c.name} size="sm" />
-                        <span className="font-medium truncate">{c.name}</span>
+                        <span className="font-medium truncate">
+                          {c.name}
+                          {c.id === room.me.id ? ' (أنت)' : ''}
+                        </span>
                       </div>
                       {selected && <Check className="w-4 h-4 text-[#C9A86A] shrink-0" />}
                     </button>
@@ -559,7 +577,14 @@ export const GameView: React.FC<GameViewProps> = ({
       </div>
 
       {/* Dead Player Status Notice */}
-      {!room.me.alive && room.phase !== 'game_over' && (
+      {room.me.isSpectator && room.phase !== 'game_over' && (
+        <div className="rounded-xl border border-[#C9A86A]/40 bg-[#17130B]/90 px-4 py-3 text-sm text-[#EBD9B0] flex items-center gap-2.5">
+          <Crown className="w-5 h-5 text-[#C9A86A] shrink-0" />
+          <span>أنت المشرف بهاي الجولة: تتابع اللعبة بدون شخصية ولا تصويت.</span>
+        </div>
+      )}
+
+      {!room.me.alive && !room.me.isSpectator && room.phase !== 'game_over' && (
         <div className="rounded-xl border border-[#8B1E2B]/50 bg-[#1B0D11]/90 px-4 py-3 text-sm text-[#F0C0C6] flex items-center gap-2.5">
           <Skull className="w-5 h-5 text-[#E57380] shrink-0" />
           <span>
@@ -786,7 +811,7 @@ export const GameView: React.FC<GameViewProps> = ({
                   وقت التبرير
                 </h2>
                 <p className="text-xs text-[#9E978D]">
-                  كل واحد انصوّت عليه ياخذ دوره يدافع عن نفسه، وبعدها التصويت النهائي.
+                  اللي جابوا أعلى عدد أصوات يدافعون عن نفسهم، وبعدها التصويت النهائي على الكل.
                 </p>
               </div>
               {renderSpeechPanel()}
@@ -824,10 +849,20 @@ export const GameView: React.FC<GameViewProps> = ({
                 <div>
                   <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#FAF5EC] flex items-center gap-2">
                     <Vote className="w-6 h-6 text-[#C9A86A]" />
-                    <span>{isFinalVote ? 'التصويت النهائي' : 'التصويت السري'}</span>
+                    <span>
+                      {isFinalVote
+                        ? 'التصويت النهائي'
+                        : room.settings.publicVoting
+                        ? 'التصويت العلني'
+                        : 'التصويت السري'}
+                    </span>
                   </h2>
                   <p className="text-xs text-[#B7B0A4] mt-1">
-                    اختار الشخص اللي تشك بيه. التعادل يعني محد يطلع.
+                    {isFinalVote
+                      ? 'التصويت النهائي مفتوح على كل الأحياء، مو بس اللي برروا. '
+                      : ''}
+                    {room.settings.publicVoting ? 'التصويت علني، الكل يشوف صوتك. ' : ''}
+                    اختار الشخص اللي تشك بيه. التعادل يعني محد يطلع. إذا أغلب المصوتين سكبوا (Skip) يتم تسكيب الجولة.
                     {room.me.role === 'mayor' && room.me.mayorRevealed
                       ? ' (صوتك محسوب بـ 3 أصوات)'
                       : ''}
@@ -858,7 +893,6 @@ export const GameView: React.FC<GameViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {livingPlayers
                       .filter((p) => p.id !== room.me.id)
-                      .filter((p) => !room.finalCandidateIds || room.finalCandidateIds.includes(p.id))
                       .map((p) => {
                         const selected = selectedVoteId === p.id;
                         const confirmed = mySubmittedVote === p.id;
@@ -882,11 +916,21 @@ export const GameView: React.FC<GameViewProps> = ({
                                 {p.mayorRevealed && (
                                   <p className="text-[11px] text-[#C9A86A]">عمدة مكشوف</p>
                                 )}
+                                {isFinalVote && room.finalCandidateIds?.includes(p.id) && (
+                                  <p className="text-[11px] text-[#E57380]">برّر عن نفسه</p>
+                                )}
                               </div>
                             </div>
-                            {(selected || confirmed) && (
-                              <Check className="w-4 h-4 text-[#C9A86A] shrink-0" />
-                            )}
+                            <div className="flex items-center gap-2 shrink-0">
+                              {room.publicVotes && publicVoteCounts[p.id] > 0 && (
+                                <span className="font-mono-num text-xs px-2 py-0.5 rounded-full bg-[#8B1E2B]/50 text-[#F4C9CF]">
+                                  {publicVoteCounts[p.id]}
+                                </span>
+                              )}
+                              {(selected || confirmed) && (
+                                <Check className="w-4 h-4 text-[#C9A86A] shrink-0" />
+                              )}
+                            </div>
                           </button>
                         );
                       })}
@@ -900,7 +944,7 @@ export const GameView: React.FC<GameViewProps> = ({
                           : 'bg-[#0B0A0E] border-white/10 text-[#B7B0A4]'
                       }`}
                     >
-                      <span>امتناع عن التصويت</span>
+                      <span>سكب (Skip)</span>
                       {(selectedVoteId === 'skip' || mySubmittedVote === 'skip') && (
                         <Check className="w-4 h-4 text-[#C9A86A]" />
                       )}
@@ -913,12 +957,44 @@ export const GameView: React.FC<GameViewProps> = ({
                     onClick={() => selectedVoteId && handleVoteConfirm(selectedVoteId)}
                     className="w-full min-h-[48px] px-6 py-3 rounded-xl bg-[#8B1E2B] text-white font-bold text-sm hover:bg-[#A32434] disabled:opacity-40 transition-colors"
                   >
-                    {mySubmittedVote ? 'تعديل التصويت' : 'تأكيد التصويت السري'}
+                    {mySubmittedVote
+                      ? 'تعديل التصويت'
+                      : room.settings.publicVoting
+                      ? 'تأكيد التصويت العلني'
+                      : 'تأكيد التصويت السري'}
                   </button>
                 </div>
               ) : (
                 <div className="p-6 rounded-xl bg-[#0B0A0E] border border-white/10 text-center text-sm text-[#B7B0A4]">
                   بانتظار اللاعبين الأحياء يكملون التصويت...
+                </div>
+              )}
+
+              {room.publicVotes && (
+                <div className="space-y-2">
+                  <p className="text-xs text-[#9E978D]">مين صوّت لمن:</p>
+                  <div className="divide-y divide-white/10 rounded-xl border border-white/10 bg-[#0B0A0E] px-4">
+                    {livingPlayers.map((voter) => {
+                      const choice = room.publicVotes?.[voter.id];
+                      const targetName =
+                        choice === 'skip'
+                          ? 'سكب'
+                          : choice
+                          ? room.players.find((x) => x.id === choice)?.name ?? '؟'
+                          : null;
+                      return (
+                        <div
+                          key={voter.id}
+                          className="py-2 flex items-center justify-between text-sm"
+                        >
+                          <span className="text-[#EAE3D7]">{voter.name}</span>
+                          <span className={targetName ? 'text-[#E5C98B]' : 'text-[#6E685F]'}>
+                            {targetName ? `← ${targetName}` : 'ينتظر'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -949,7 +1025,9 @@ export const GameView: React.FC<GameViewProps> = ({
                 </div>
               ) : (
                 <div className="p-5 rounded-xl bg-[#111216] border border-white/15 text-base text-[#EAE3D7]">
-                  صار تعادل أو امتناع بالأصوات.. ما أحد طلع اليوم!
+                  {room.lastVoteResult.roundSkipped
+                    ? 'تم تسكيب الجولة! أغلب المصوتين سكبوا وما أحد طلع اليوم.'
+                    : 'صار تعادل بالأصوات.. ما أحد طلع اليوم!'}
                 </div>
               )}
 
@@ -975,11 +1053,31 @@ export const GameView: React.FC<GameViewProps> = ({
                     </div>
                   ))}
                   <div className="py-2.5 flex items-center justify-between text-sm text-[#9E978D]">
-                    <span>امتناع</span>
+                    <span>سكب</span>
                     <span className="font-mono-num">{room.lastVoteResult.skipVotes} صوت</span>
                   </div>
                 </div>
               </div>
+
+              {room.lastVoteResult.votes.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs text-[#9E978D]">مين صوّت لمن:</p>
+                  <div className="divide-y divide-white/10 rounded-xl border border-white/10 bg-[#0B0A0E] px-4">
+                    {room.lastVoteResult.votes.map((v) => (
+                      <div
+                        key={v.voterId}
+                        className="py-2 flex items-center justify-between text-sm"
+                      >
+                        <span className="text-[#EAE3D7]">
+                          {v.voterName}
+                          {v.weight > 1 ? ` (×${v.weight})` : ''}
+                        </span>
+                        <span className="text-[#E5C98B]">← {v.targetName ?? 'سكب'}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1094,7 +1192,7 @@ export const GameView: React.FC<GameViewProps> = ({
           </div>
 
           <div className="divide-y divide-white/10">
-            {room.players.map((p) => (
+            {gamePlayers.map((p) => (
               <div key={p.id} className="py-2.5 flex items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <NoirAvatar

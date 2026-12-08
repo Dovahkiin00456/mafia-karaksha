@@ -56,6 +56,9 @@ export interface RoomSettings {
   roles: RoleConfig;
   timers: RoomTimers;
   revealRoleOnDeath: boolean;
+  manualRoles: boolean;
+  publicVoting: boolean; // true = votes are visible to everyone, false = hidden (only the tally is shown)
+  hostPlays: boolean; // false = host is admin/moderator only, no role
 }
 
 export interface SpeakerView {
@@ -86,6 +89,8 @@ export interface PublicPlayerView {
   isSilenced: boolean;
   hasVoted: boolean;
   isReadyToVote: boolean;
+  isBot: boolean;
+  isSpectator: boolean;
 }
 
 export interface NightPromptView {
@@ -146,12 +151,21 @@ export interface VoteResultSummary {
   eliminatedPlayerName: string | null;
   revealedRole: RoleId | null;
   isTie: boolean;
+  roundSkipped: boolean; // majority of voters chose skip (سكب)
   tally: Array<{
     targetId: string;
     targetName: string;
     votes: number;
   }>;
   skipVotes: number;
+  // who voted for whom (only filled when publicVoting is on, otherwise empty)
+  votes: Array<{
+    voterId: string;
+    voterName: string;
+    targetId: string | null; // null = skip
+    targetName: string | null;
+    weight: number;
+  }>;
   goodBoyEvent: {
     goodBoyName: string;
     victimName: string;
@@ -191,6 +205,7 @@ export interface ClientRoomState {
     sniperBullets: number;
     mayorRevealed: boolean;
     isSilenced: boolean;
+    isSpectator: boolean;
     mafiaAllies: Array<{ id: string; name: string }>;
   };
   silencedPlayerId: string | null;
@@ -203,7 +218,10 @@ export interface ClientRoomState {
   livingCount: number;
   speaker: SpeakerView | null;
   speechQueue: SpeechQueueItem[];
-  finalCandidateIds: string[] | null;
+  finalCandidateIds: string[] | null; // players with the most votes who defend themselves
+  isFinalVote: boolean; // true during the final vote (everyone can be voted for)
+  manualAssignments: Record<string, RoleId> | null;
+  publicVotes: Record<string, string> | null; // voterId -> targetId | 'skip' (only when publicVoting is on)
 }
 
 export interface PublicRoomListing {
@@ -235,7 +253,10 @@ export interface DevRoomSnapshot {
     mayorRevealed: boolean;
     sniperBullets: number;
     isSilenced: boolean;
+    isBot: boolean;
+    isSpectator: boolean;
   }>;
+  devAssignments: Record<string, RoleId>;
 }
 
 export interface SeatTicket {

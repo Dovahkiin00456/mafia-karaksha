@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 
 const SALT = 'karaksha_dev_salt_2026';
-// Precomputed scryptSync digest for the default developer passcode
+// Precomputed scryptSync digest for the default developer passcode (0087)
 const DEFAULT_PIN_DIGEST_HEX =
   '7226599b9e583f5be0854df84c4889d043ee2567f20e3390fbff9f6397d23fe2';
 

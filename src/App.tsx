@@ -263,6 +263,13 @@ export default function App() {
               );
               return res.ok ? null : res.error || 'تعذر تحديث الإعدادات.';
             }}
+            onAssignRole={async (payload) => {
+              const res = await emitAck<{ ok: boolean; error?: string }>(
+                'room:assignRole',
+                payload
+              );
+              return res.ok ? null : res.error || 'تعذر تحديد الشخصية.';
+            }}
             onStartGame={async () => {
               const res = await emitAck<{ ok: boolean; error?: string }>('room:start');
               return res.ok ? null : res.error || 'تعذر بدء اللعبة.';

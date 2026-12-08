@@ -56,6 +56,9 @@ export interface RoomSettings {
   roles: RoleConfig;
   timers: RoomTimers;
   revealRoleOnDeath: boolean;
+  manualRoles: boolean; // host picks specific roles for specific players (secret from others)
+  publicVoting: boolean; // true = votes are visible to everyone, false = hidden (only the tally is shown)
+  hostPlays: boolean; // true = host gets a role and plays; false = host is admin/moderator only (no role)
 }
 
 export interface Player {
@@ -73,6 +76,8 @@ export interface Player {
   doctorLastSelfSaveRound: number | null;
   mayorRevealed: boolean;
   joinedAt: number;
+  isBot: boolean;
+  isSpectator: boolean; // admin-only host during a game: no role, cannot act or vote
 }
 
 export interface ChatMessage {
@@ -109,12 +114,21 @@ export interface VoteResultSummary {
   eliminatedPlayerName: string | null;
   revealedRole: RoleId | null;
   isTie: boolean;
+  roundSkipped: boolean; // majority of voters chose skip (سكب)
   tally: Array<{
     targetId: string;
     targetName: string;
     votes: number;
   }>;
   skipVotes: number;
+  // who voted for whom (only filled when publicVoting is on, otherwise empty)
+  votes: Array<{
+    voterId: string;
+    voterName: string;
+    targetId: string | null; // null = skip
+    targetName: string | null;
+    weight: number;
+  }>;
   goodBoyEvent: {
     goodBoyName: string;
     victimName: string;
@@ -167,7 +181,12 @@ export interface Room {
   silencedPlayerId: string | null;
   readyToVoteIds: string[];
   speech: { kind: 'discussion' | 'defense'; queue: string[]; index: number } | null;
-  finalCandidateIds: string[] | null; // set after first vote: accused players who defend, then final vote
+  finalCandidateIds: string[] | null; // set after first vote: top-voted players who defend
+  manualAssignments: Record<string, RoleId>; // playerId -> role picked by host (lobby only)
+  devAssignments: Record<string, RoleId>; // playerId -> role forced by developer; applied at the NEXT game start
+  botTimer: ReturnType<typeof setTimeout> | null;
+  botSpeechKey: string | null;
+  isFinalVote: boolean; // second (final) vote where everyone alive can be chosen
   dayVotes: Record<string, string>; // voterId -> targetId | 'skip'
   chatMessages: ChatMessage[];
   nightState: NightState | null;
@@ -205,6 +224,8 @@ export interface PublicPlayerView {
   isSilenced: boolean;
   hasVoted: boolean;
   isReadyToVote: boolean;
+  isBot: boolean;
+  isSpectator: boolean;
 }
 
 export interface NightPromptView {
@@ -251,6 +272,7 @@ export interface ClientRoomState {
     sniperBullets: number;
     mayorRevealed: boolean;
     isSilenced: boolean;
+    isSpectator: boolean;
     mafiaAllies: Array<{ id: string; name: string }>;
   };
   silencedPlayerId: string | null;
@@ -263,7 +285,10 @@ export interface ClientRoomState {
   livingCount: number;
   speaker: SpeakerView | null;
   speechQueue: SpeechQueueItem[];
-  finalCandidateIds: string[] | null;
+  finalCandidateIds: string[] | null; // players with the most votes who defend themselves
+  isFinalVote: boolean; // true during the final vote (everyone can be voted for)
+  manualAssignments: Record<string, RoleId> | null; // only sent to the host, in the lobby
+  publicVotes: Record<string, string> | null; // voterId -> targetId | 'skip' (only when publicVoting is on)
 }
 
 export interface PublicRoomListing {
@@ -295,5 +320,8 @@ export interface DevRoomSnapshot {
     mayorRevealed: boolean;
     sniperBullets: number;
     isSilenced: boolean;
+    isBot: boolean;
+    isSpectator: boolean;
   }>;
+  devAssignments: Record<string, RoleId>; // queued developer role picks (applied at next game start)
 }

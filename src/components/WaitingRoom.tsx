@@ -1,12 +1,17 @@
 import React, { useState } from 'react';
 import { Check, Copy, LogOut, Minus, Play, Plus, Settings2, Trophy, Users } from 'lucide-react';
-import type { ClientRoomState, RoleConfig, RoomSettings } from '../types/game';
+import type { ClientRoomState, RoleConfig, RoleId, RoomSettings } from '../types/game';
 import { CONFIGURABLE_ROLE_ORDER, ROLES_META } from '../data/roles';
 import { NoirAvatar } from './Avatars';
 
 interface WaitingRoomProps {
   room: ClientRoomState;
   onUpdateSettings: (settings: Partial<RoomSettings>) => Promise<string | null>;
+  onAssignRole: (payload: {
+    playerId?: string;
+    role?: RoleId | null;
+    clear?: boolean;
+  }) => Promise<string | null>;
   onStartGame: () => Promise<string | null>;
   onLeaveRoom: () => void;
   onOpenLeaderboard: () => void;
@@ -16,6 +21,7 @@ interface WaitingRoomProps {
 export const WaitingRoom: React.FC<WaitingRoomProps> = ({
   room,
   onUpdateSettings,
+  onAssignRole,
   onStartGame,
   onLeaveRoom,
   onOpenLeaderboard,
@@ -26,29 +32,42 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
   const [starting, setStarting] = useState(false);
 
   const isHost = room.me.isHost;
-  const totalPlayers = room.players.length;
+  const hostPlays = room.settings.hostPlays !== false;
+  // Players who actually get a role (admin-only host sits out)
+  const totalPlayers = room.players.filter((p) => hostPlays || !p.isHost).length;
+  const maxMafia = Math.max(0, Math.floor((totalPlayers - 1) / 2));
   const rc = room.settings.roles;
   const totalMafia = rc.mafia_boss + rc.mafia_silencer + rc.mafia_normal;
   const totalSpecialTown = rc.doctor + rc.sniper + rc.mayor + rc.good_boy + rc.detective;
   const totalAssigned = totalMafia + totalSpecialTown;
   const autoCitizens = Math.max(0, totalPlayers - totalAssigned);
-  const totalTownSide = totalPlayers - totalMafia;
+  const manualMafia = room.manualAssignments
+    ? Object.entries(room.manualAssignments).filter(
+        ([pid, r]) =>
+          (r === 'mafia_boss' || r === 'mafia_silencer' || r === 'mafia_normal') &&
+          room.players.some((p) => p.id === pid && (hostPlays || !p.isHost))
+      ).length
+    : 0;
 
   const canStart =
     totalPlayers >= 5 &&
-    totalMafia >= 1 &&
-    totalAssigned <= totalPlayers &&
-    totalMafia < totalTownSide;
+    (room.settings.manualRoles
+      ? manualMafia <= maxMafia
+      : totalMafia >= 1 && totalAssigned <= totalPlayers && totalMafia <= maxMafia);
 
   let validationMessage: string | null = null;
   if (totalPlayers < 5) {
-    validationMessage = `محتاجين ${5 - totalPlayers} لاعبين إضافيين على الأقل (الحد الأدنى 5 لاعبين).`;
-  } else if (totalMafia < 1) {
+    validationMessage = `محتاجين ${5 - totalPlayers} لاعبين إضافيين على الأقل (الحد الأدنى 5 لاعبين${
+      hostPlays ? '' : '، والمضيف المشرف ما ينحسب'
+    }).`;
+  } else if (room.settings.manualRoles && manualMafia > maxMafia) {
+    validationMessage = `عيّنت ${manualMafia} مافيا، والحد الأقصى المسموح لـ ${totalPlayers} لاعبين هو ${maxMafia} مافيا.`;
+  } else if (!room.settings.manualRoles && totalMafia < 1) {
     validationMessage = 'لازم تضيف واحد مافيا على الأقل.';
-  } else if (totalAssigned > totalPlayers) {
+  } else if (!room.settings.manualRoles && totalAssigned > totalPlayers) {
     validationMessage = `مجموع الشخصيات (${totalAssigned}) أكبر من عدد اللاعبين (${totalPlayers}).`;
-  } else if (totalMafia >= totalTownSide) {
-    validationMessage = 'عدد المافيا لازم يكون أقل من عدد فريق المواطنين حتى تبدي اللعبة.';
+  } else if (!room.settings.manualRoles && totalMafia > maxMafia) {
+    validationMessage = `اخترت ${totalMafia} مافيا، والحد الأقصى المسموح لـ ${totalPlayers} لاعبين هو ${maxMafia} مافيا.`;
   }
 
   const handleCopyCode = async () => {
@@ -110,6 +129,41 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
     const err = await onUpdateSettings({
       revealRoleOnDeath: !room.settings.revealRoleOnDeath,
     });
+    if (err) setError(err);
+  };
+
+  const togglePublicVoting = async () => {
+    if (!isHost) return;
+    const err = await onUpdateSettings({
+      publicVoting: !room.settings.publicVoting,
+    });
+    if (err) setError(err);
+  };
+
+  const toggleHostPlays = async () => {
+    if (!isHost) return;
+    const err = await onUpdateSettings({ hostPlays: !hostPlays });
+    if (err) setError(err);
+  };
+
+  const toggleManualRoles = async () => {
+    if (!isHost) return;
+    const err = await onUpdateSettings({ manualRoles: !room.settings.manualRoles });
+    if (err) setError(err);
+  };
+
+  const handleAssignRole = async (playerId: string, value: string) => {
+    if (!isHost) return;
+    const err = await onAssignRole({
+      playerId,
+      role: value === '' ? null : (value as RoleId),
+    });
+    if (err) setError(err);
+  };
+
+  const handleClearAssignments = async () => {
+    if (!isHost) return;
+    const err = await onAssignRole({ clear: true });
     if (err) setError(err);
   };
 
@@ -210,6 +264,8 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
                     <div className="flex items-center gap-2 text-xs text-[#9E978D]">
                       {p.isHost && <span className="text-[#C9A86A]">المضيف (يلعب)</span>}
                       {p.isHost && <span aria-hidden="true">·</span>}
+                      {p.isBot && <span className="text-[#9FB3C8]">بوت 🤖</span>}
+                      {p.isBot && <span aria-hidden="true">·</span>}
                       <span className={p.connected ? 'text-[#A8B5A0]' : 'text-[#D87A84]'}>
                         {p.connected ? 'متصل' : 'منقطع'}
                       </span>
@@ -438,6 +494,130 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
                 </span>
               )}
             </div>
+
+            <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#0B0A0E] border border-white/10">
+              <div>
+                <p className="text-sm font-medium text-[#F5EFE4]">نوع التصويت</p>
+                <p className="text-xs text-[#9E978D]">
+                  علني: الكل يشوف مين صوّت لمن. مخفي: يطلع بس عدد الأصوات.
+                </p>
+              </div>
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={togglePublicVoting}
+                  className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                    room.settings.publicVoting
+                      ? 'bg-[#C9A86A] text-[#0B0A0D]'
+                      : 'bg-white/10 text-[#CFC8BC]'
+                  }`}
+                >
+                  {room.settings.publicVoting ? 'علني' : 'مخفي'}
+                </button>
+              ) : (
+                <span className="text-xs font-semibold text-[#C9A86A]">
+                  {room.settings.publicVoting ? 'علني' : 'مخفي'}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#0B0A0E] border border-white/10">
+              <div>
+                <p className="text-sm font-medium text-[#F5EFE4]">دور المضيف</p>
+                <p className="text-xs text-[#9E978D]">
+                  {hostPlays
+                    ? 'لاعب: المضيف ياخذ شخصية ويلعب ويا الكل.'
+                    : 'مشرف بس: المضيف يدير الغرفة ويتفرج، بدون شخصية ولا تصويت.'}
+                </p>
+              </div>
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={toggleHostPlays}
+                  className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                    hostPlays ? 'bg-[#C9A86A] text-[#0B0A0D]' : 'bg-white/10 text-[#CFC8BC]'
+                  }`}
+                >
+                  {hostPlays ? 'لاعب' : 'مشرف بس'}
+                </button>
+              ) : (
+                <span className="text-xs font-semibold text-[#C9A86A]">
+                  {hostPlays ? 'لاعب' : 'مشرف بس'}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#0B0A0E] border border-white/10">
+              <div>
+                <p className="text-sm font-medium text-[#F5EFE4]">اختيار الشخصيات يدوياً</p>
+                <p className="text-xs text-[#9E978D]">
+                  {room.settings.manualRoles
+                    ? 'المضيف يحدد شخصية لاعبين معيّنين، والباقي عشوائي من الشخصيات المتبقية.'
+                    : 'مطفي: كل الشخصيات توزع عشوائي بالكامل.'}
+                </p>
+              </div>
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={toggleManualRoles}
+                  className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                    room.settings.manualRoles
+                      ? 'bg-[#C9A86A] text-[#0B0A0D]'
+                      : 'bg-white/10 text-[#CFC8BC]'
+                  }`}
+                >
+                  {room.settings.manualRoles ? 'مشغّل' : 'مطفي'}
+                </button>
+              ) : (
+                <span className="text-xs font-semibold text-[#C9A86A]">
+                  {room.settings.manualRoles ? 'مشغّل' : 'مطفي'}
+                </span>
+              )}
+            </div>
+
+            {isHost && room.settings.manualRoles && room.manualAssignments && (
+              <div className="p-3.5 rounded-xl bg-[#0B0A0E] border border-[#C9A86A]/30 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-sm font-medium text-[#F5EFE4]">شخصية كل لاعب</p>
+                  <button
+                    type="button"
+                    onClick={handleClearAssignments}
+                    className="text-xs px-3 py-1.5 rounded-lg bg-white/10 text-[#CFC8BC] hover:bg-white/15"
+                  >
+                    مسح الاختيارات
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#9E978D]">
+                  اختيارك سري، محد غيرك يشوفه. "عشوائي" يعني اللاعب ياخذ شخصية من المتبقي.
+                </p>
+                <p className="text-[11px] text-[#C9A86A]">
+                  الحد الأقصى للمافيا: {maxMafia} (عيّنت {manualMafia})
+                </p>
+                <div className="space-y-2">
+                  {room.players.filter((p) => hostPlays || !p.isHost).map((p) => (
+                    <div key={p.id} className="flex items-center justify-between gap-3">
+                      <span className="text-sm text-[#EAE3D7] truncate">
+                        {p.name}
+                        {p.id === room.me.id ? ' (أنت)' : ''}
+                        {p.isBot ? ' 🤖' : ''}
+                      </span>
+                      <select
+                        value={room.manualAssignments?.[p.id] ?? ''}
+                        onChange={(e) => handleAssignRole(p.id, e.target.value)}
+                        className="min-h-[40px] px-2 rounded-lg bg-[#141318] border border-white/15 text-xs text-[#F5EFE4]"
+                      >
+                        <option value="">عشوائي</option>
+                        {(Object.keys(ROLES_META) as RoleId[]).map((rid) => (
+                          <option key={rid} value={rid}>
+                            {ROLES_META[rid].name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {validationMessage && (

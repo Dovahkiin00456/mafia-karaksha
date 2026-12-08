@@ -20,6 +20,7 @@ export const DevPanel: React.FC<DevPanelProps> = ({ open, onClose }) => {
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
 
   const [rooms, setRooms] = useState<DevRoomSnapshot[]>([]);
+  const [botCounts, setBotCounts] = useState<Record<string, number>>({});
   const [draftSettings, setDraftSettings] = useState<Record<string, RoomSettings>>({});
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -294,6 +295,65 @@ export const DevPanel: React.FC<DevPanelProps> = ({ open, onClose }) => {
                       </div>
                     </div>
 
+                    {/* Bots (lobby only) */}
+                    {room.phase === 'lobby' && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs p-3 rounded-lg border border-white/10 bg-[#101015]">
+                        <span className="text-[#BDB6AB]">بوتات:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={botCounts[room.id] ?? 8}
+                          onChange={(e) =>
+                            setBotCounts((prev) => ({
+                              ...prev,
+                              [room.id]: Number(e.target.value),
+                            }))
+                          }
+                          className="w-20 min-h-[38px] px-2.5 rounded-lg bg-[#141318] border border-white/15 font-mono-num"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            callDevApi(
+                              `/api/dev/rooms/${room.id}/bots`,
+                              { fillTo: botCounts[room.id] ?? 8 },
+                              'تم إكمال العدد بالبوتات'
+                            )
+                          }
+                          className="min-h-[38px] px-3 rounded-lg bg-[#C9A86A] text-[#0B0A0D] font-bold hover:bg-[#D8B97E]"
+                        >
+                          كمّل العدد إلى {botCounts[room.id] ?? 8} لاعب
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            callDevApi(
+                              `/api/dev/rooms/${room.id}/bots`,
+                              { count: botCounts[room.id] ?? 8 },
+                              'تمت إضافة البوتات'
+                            )
+                          }
+                          className="min-h-[38px] px-3 rounded-lg border border-white/15 bg-[#141318] text-[#DED7CA]"
+                        >
+                          أضف {botCounts[room.id] ?? 8} بوت
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            callDevApi(
+                              `/api/dev/rooms/${room.id}/bots/remove`,
+                              undefined,
+                              'تم حذف البوتات'
+                            )
+                          }
+                          className="min-h-[38px] px-3 rounded-lg bg-[#2A0E14] text-[#F4B4BC] hover:bg-[#3E161E]"
+                        >
+                          احذف كل البوتات
+                        </button>
+                      </div>
+                    )}
+
                     {/* Players & Secret Roles Table */}
                     <div className="overflow-x-auto">
                       <table className="w-full text-right text-xs">
@@ -302,6 +362,9 @@ export const DevPanel: React.FC<DevPanelProps> = ({ open, onClose }) => {
                             <th className="py-2 pl-3">اللاعب</th>
                             <th className="py-2 pl-3">الشخصية الحقيقية</th>
                             <th className="py-2 pl-3">الحالة</th>
+                            <th className="py-2 pl-3">
+                              {room.phase === 'lobby' ? 'تعيين شخصية' : 'تعيين للجولة الجاية'}
+                            </th>
                             <th className="py-2">إجراء</th>
                           </tr>
                         </thead>
@@ -311,14 +374,49 @@ export const DevPanel: React.FC<DevPanelProps> = ({ open, onClose }) => {
                               <td className="py-2 pl-3 font-medium text-[#FAF5EC]">
                                 {p.name}
                                 {p.isHost ? ' (مضيف)' : ''}
+                                {p.isBot ? ' 🤖' : ''}
                               </td>
                               <td className="py-2 pl-3 font-semibold text-[#C9A86A]">
                                 {p.role ? ROLES_META[p.role].name : 'لم توزع بعد'}
                               </td>
                               <td className="py-2 pl-3 text-[#BDB6AB]">
-                                {p.alive ? 'حي' : 'ميت'} ·{' '}
+                                {p.isSpectator ? 'مشرف' : p.alive ? 'حي' : 'ميت'} ·{' '}
                                 {p.connected ? 'متصل' : 'منقطع'}
                                 {p.isSilenced ? ' · مسكّت' : ''}
+                              </td>
+                              <td className="py-2 pl-3">
+                                {p.isHost && room.settings.hostPlays === false ? (
+                                  <span className="text-[#9E978D]">مشرف بس</span>
+                                ) : (
+                                  <select
+                                    value={room.devAssignments?.[p.id] ?? ''}
+                                    onChange={(e) =>
+                                      callDevApi(
+                                        `/api/dev/rooms/${room.id}/assign-role`,
+                                        { playerId: p.id, role: e.target.value || null },
+                                        e.target.value
+                                          ? room.phase === 'lobby'
+                                            ? `${p.name} راح ياخذ ${
+                                                ROLES_META[e.target.value as keyof typeof ROLES_META].name
+                                              } لما تبدي اللعبة`
+                                            : `${p.name} راح ياخذ ${
+                                                ROLES_META[e.target.value as keyof typeof ROLES_META].name
+                                              } بالجولة الجاية (الحالية ما تتأثر)`
+                                          : `انلغى تعيين ${p.name}`
+                                      )
+                                    }
+                                    className="min-h-[32px] px-1.5 rounded-md bg-[#141318] border border-white/15 text-[11px] text-[#F5EFE4]"
+                                  >
+                                    <option value="">تلقائي</option>
+                                    {(Object.keys(ROLES_META) as Array<keyof typeof ROLES_META>).map(
+                                      (rid) => (
+                                        <option key={rid} value={rid}>
+                                          {ROLES_META[rid].name}
+                                        </option>
+                                      )
+                                    )}
+                                  </select>
+                                )}
                               </td>
                               <td className="py-2">
                                 <button
@@ -450,6 +548,22 @@ export const DevPanel: React.FC<DevPanelProps> = ({ open, onClose }) => {
                         className="min-h-[38px] px-3 rounded-lg border border-white/15 bg-[#141318] text-[#DED7CA]"
                       >
                         كشف الميت: {draft.revealRoleOnDeath ? 'نعم' : 'لا'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftSettings((prev) => ({
+                            ...prev,
+                            [room.id]: {
+                              ...draft,
+                              publicVoting: !draft.publicVoting,
+                            },
+                          }))
+                        }
+                        className="min-h-[38px] px-3 rounded-lg border border-white/15 bg-[#141318] text-[#DED7CA]"
+                      >
+                        التصويت: {draft.publicVoting ? 'علني' : 'مخفي'}
                       </button>
 
                       <button
