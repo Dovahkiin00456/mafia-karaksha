@@ -182,6 +182,7 @@ export interface Room {
   readyToVoteIds: string[];
   speech: { kind: 'discussion' | 'defense'; queue: string[]; index: number } | null;
   finalCandidateIds: string[] | null; // set after first vote: top-voted players who defend
+  defendedIds: string[]; // everyone who already defended this day (each player defends once per day)
   manualAssignments: Record<string, RoleId>; // playerId -> role picked by host (lobby only)
   devAssignments: Record<string, RoleId>; // playerId -> role forced by developer; applied at the NEXT game start
   botTimer: ReturnType<typeof setTimeout> | null;

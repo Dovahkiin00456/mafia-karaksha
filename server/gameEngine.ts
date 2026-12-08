@@ -577,6 +577,7 @@ export class GameManager {
       isFinalVote: false,
       manualAssignments: {},
       devAssignments: {},
+      defendedIds: [],
       botTimer: null,
       botSpeechKey: null,
       dayVotes: {},
@@ -991,6 +992,7 @@ export class GameManager {
     room.readyToVoteIds = [];
     room.speech = null;
     room.finalCandidateIds = null;
+    room.defendedIds = [];
     room.isFinalVote = false;
     room.dayVotes = {};
     room.lastMorning = null;
@@ -1032,6 +1034,7 @@ export class GameManager {
     room.readyToVoteIds = [];
     room.speech = null;
     room.finalCandidateIds = null;
+    room.defendedIds = [];
     room.isFinalVote = false;
     room.dayVotes = {};
     room.nightState = null;
@@ -1669,6 +1672,7 @@ export class GameManager {
     room.phase = 'day_voting';
     room.speech = null;
     room.finalCandidateIds = null;
+    room.defendedIds = [];
     room.isFinalVote = false;
     room.dayVotes = {};
     const durationMs = room.settings.timers.votingTime * 1000;
@@ -1730,17 +1734,22 @@ export class GameManager {
     return { ok: true };
   }
 
-  private startDefense(room: Room, accusedIds: string[]): void {
+  private startDefense(room: Room, accusedIds: string[], afterFinalVote = false): void {
     this.clearRoomTimer(room);
     room.phase = 'day_defense';
     room.finalCandidateIds = accusedIds;
+    for (const id of accusedIds) {
+      if (!room.defendedIds.includes(id)) room.defendedIds.push(id);
+    }
     const names = accusedIds
       .map((id) => room.players.find((p) => p.id === id)?.name)
       .filter(Boolean)
       .join('، ');
     this.pushSystemMessage(
       room,
-      `انتهى التصويت الأول! اللي جابوا أعلى الأصوات يبررون: ${names}. وبعدها التصويت النهائي على الكل.`
+      afterFinalVote
+        ? `التصويت النهائي طلع على (${names}) وهو بعده ما برر! هسة ياخذ دوره يبرر، وبعدها تصويت نهائي جديد.`
+        : `انتهى التصويت الأول! اللي جابوا أعلى الأصوات يبررون: ${names}. وبعدها التصويت النهائي على الكل.`
     );
     this.startSpeech(room, 'defense', accusedIds);
   }
@@ -1756,7 +1765,7 @@ export class GameManager {
 
     this.pushSystemMessage(
       room,
-      'انتهت التبريرات! هسة التصويت النهائي، تكدرون تصوتون على أي واحد حي.'
+      'انتهت التبريرات! هسة التصويت النهائي على أي واحد حي. إذا طلع على واحد ما برر، يبرر هو أول وبعدها يصير تصويت نهائي جديد.'
     );
 
     room.timerHandle = setTimeout(() => {
@@ -1802,6 +1811,7 @@ export class GameManager {
       }
     }
 
+    const wasFinalVote = room.isFinalVote;
     room.finalCandidateIds = null;
     room.isFinalVote = false;
     const counts: Record<string, number> = {};
@@ -1856,6 +1866,18 @@ export class GameManager {
       }
     } else {
       isTie = true;
+    }
+
+    // Final vote landed on someone who never defended today: they defend first, then a new final vote.
+    // Each player defends at most once per day, so this always ends.
+    if (
+      wasFinalVote &&
+      eliminatedPlayer &&
+      eliminatedPlayer.alive &&
+      !room.defendedIds.includes(eliminatedPlayer.id)
+    ) {
+      this.startDefense(room, [eliminatedPlayer.id], true);
+      return;
     }
 
     let goodBoyEvent: { goodBoyName: string; victimName: string } | null = null;
